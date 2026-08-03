@@ -1,4 +1,0 @@
-interface:
-  display_name: "Eval Skill"
-  short_description: "Evaluate, benchmark, and regression-check skills"
-  default_prompt: "Use $eval-skill to benchmark a skill against its baseline."

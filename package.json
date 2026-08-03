@@ -1,0 +1,20 @@
+{
+  "name": "skill-forge",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit",
+    "prebuild": "bun -e \"const v=Bun.version,s=Bun.version_with_sha||'';if(v.includes('canary')||s.includes('canary')){console.error('error: cross-compile needs stable Bun >=1.3.14 (got '+(s||v)+'); canary builds are not supported for bun run build');process.exit(1)}\"",
+    "build:eval-skill:darwin-arm64": "bun build --compile --minify --target=bun-darwin-arm64 ./src/eval-skill/cli.ts --outfile skills/eval-skill/bin/eval-skill-darwin-arm64",
+    "build:eval-skill:windows-x64": "bun build --compile --minify --target=bun-windows-x64 ./src/eval-skill/cli.ts --outfile skills/eval-skill/bin/eval-skill-windows-x64.exe",
+    "build:create-skill:darwin-arm64": "bun build --compile --minify --target=bun-darwin-arm64 ./src/create-skill/cli.ts --outfile skills/create-skill/bin/create-skill-darwin-arm64",
+    "build:create-skill:windows-x64": "bun build --compile --minify --target=bun-windows-x64 ./src/create-skill/cli.ts --outfile skills/create-skill/bin/create-skill-windows-x64.exe",
+    "build": "bun run build:eval-skill:darwin-arm64 && bun run build:eval-skill:windows-x64 && bun run build:create-skill:darwin-arm64 && bun run build:create-skill:windows-x64",
+    "postbuild": "bun -e \"const{statSync,existsSync}=require('node:fs');const LIMIT=95*1024*1024;const bins=['skills/eval-skill/bin/eval-skill-darwin-arm64','skills/eval-skill/bin/eval-skill-windows-x64.exe','skills/create-skill/bin/create-skill-darwin-arm64','skills/create-skill/bin/create-skill-windows-x64.exe'].filter(existsSync);const over=bins.filter(p=>statSync(p).size>=LIMIT);for(const p of over)console.error('error: '+p+' is '+(statSync(p).size/1048576).toFixed(1)+'MiB, over the 95MiB guard (GitHub hard-rejects files >=100MiB; shrink the binary or move this platform off committed distribution)');if(over.length)process.exit(1)\""
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "@types/bun": "^1.2.0"
+  }
+}
