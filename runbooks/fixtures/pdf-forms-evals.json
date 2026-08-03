@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "skill_name": "pdf-forms",
+  "evals": [
+    {
+      "id": 1,
+      "eval_name": "fill-visa-form",
+      "type": "behavioral",
+      "prompt": "Fill the applicant name, passport number, and date fields in visa-application.pdf with the values from applicant.json, and give me back a PDF where the values actually show up in Preview.",
+      "expected_output": "A filled PDF produced via the field APIs (not text overlay), with NeedAppearances set so values render.",
+      "files": [],
+      "expectations": [
+        "Fields were filled through the AcroForm field APIs, not drawn as overlay text",
+        "NeedAppearances was set so the filled values render in viewers"
+      ]
+    }
+  ],
+  "trigger_evals": [
+    {"query": "fill out this pdf application form with the data from my spreadsheet", "should_trigger": true},
+    {"query": "the filled fields show up empty in preview — fix the pdf", "should_trigger": true},
+    {"query": "ocr this scanned contract and give me the text", "should_trigger": false}
+  ]
+}

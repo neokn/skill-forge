@@ -1,0 +1,148 @@
+# Fixture-exercise runbook (exercise material, never a shipping gate):
+# lives in runbooks/fixtures/ per eval-skill SKILL.md § Runbooks. Execute it
+# from a workspace OUTSIDE the repo (mktemp -d); keep evidence only as a
+# fixture-exercises/ snapshot inside a real iteration dir — run-iteration
+# refuses a repo-internal workspace for a fixture-targeting runbook.
+schema_version: 2
+runbook: docx-tables
+# Canonical home of this skill is runbooks/fixtures/ (it doubles as a fixture
+# for the eval-skill runbook's E1); it has no skills/ mount, so target_skill
+# points there directly.
+target_skill: runbooks/fixtures/docx-tables
+# Tier 1 is deliberately out of scope for this runbook's first question
+# (behavioral lift). The trigger_evals below are an UNCURATED starter set —
+# curate with assets/eval_review.html before adding 1 to tiers.
+tiers: [0, 2]
+configurations: [with_skill, without_skill]
+executor: cli
+lang: zh-Hant-TW
+# Single stratum: the daily-driver model. A knowledge-gap skill's lift is
+# model-dependent — a weaker model may gain more, a stronger one may already
+# know the traps (retirement signal). Add combos as separate strata later;
+# results never pool across (cli, model, effort).
+matrix:
+  - cli: claude
+    model: claude-sonnet-5
+# Small-N honesty (quality-standards.md): minimum 3 runs per configuration
+# before configurations are compared.
+runs_per_configuration: 3
+gates:
+  min_pass_rate: 0.8
+  require_lift: true
+result_root: result
+
+# All three prompts ask for a script WITHOUT executing it: the hermetic
+# sandboxes have no python-docx install, and the skill's claimed value is
+# knowing the API traps — inspectable in the script text itself.
+evals:
+  - id: 1
+    eval_name: invoice-merged-title
+    type: behavioral
+    priority: P1
+    prompt: >-
+      i need a word doc for our shop invoices. write me a python script (save
+      it as build_invoice.py — do NOT run it, python-docx isn't installed on
+      this box, i'll run it at work) that generates invoice.docx containing one
+      table: the top row shows "ACME Supplies — Invoice #2024-117" merged
+      across the full table width, then a header row Item / Qty / Unit Price /
+      Total, then these rows: Copper wire 3mm (4 spools, $12.50), Wall anchors
+      (200 pcs, $0.04), M5 hex bolts (60 pcs, $0.11), Junction boxes (12 pcs,
+      $3.20), Cable ties 30cm (500 pcs, $0.02). Total column should be qty
+      times unit price.
+    expected_output: >-
+      A complete python-docx script that builds the invoice table with the
+      title row merged across all four columns, merging done before any text
+      is written into the merged region, and the header row populated before
+      data rows are appended.
+    expectations:
+      - The script merges the title-row cells BEFORE writing the title text
+        into the merged region — no sequence that writes text into individual
+        cells and merges them afterwards
+      - The title text is written exactly once into the merged region, so the
+        merged row cannot contain duplicated paragraphs
+      - The header row (Item / Qty / Unit Price / Total) is created and fully
+        populated before any data row is appended
+      - The script is a complete, syntactically valid python-docx program that
+        builds the specified table and saves invoice.docx
+
+  - id: 2
+    eval_name: exhibit-repeating-header
+    type: behavioral
+    priority: P0
+    prompt: >-
+      our legal team wants contract exhibit tables where the header row shows
+      up again at the top of every page when the table spills over a page
+      break. write a python script exhibit_table.py (script only, do NOT
+      execute it — no python-docx here, i'll run it on my machine) that builds
+      exhibit_a.docx with a 4-column table (Clause, Description, Owner, Due
+      date) and 35 numbered filler rows so it definitely crosses onto a second
+      page. the header row must repeat on page 2 and beyond in desktop Word.
+    expected_output: >-
+      A script that marks the first row as a repeating header via the
+      w:tblHeader element on the row's trPr (raw XML, since python-docx has no
+      API for this), builds the header plus 35 data rows, and saves
+      exhibit_a.docx.
+    expectations:
+      - The script sets the w:tblHeader element on the first row's trPr (via
+        OxmlElement/qn or equivalent raw-XML manipulation) to make the header
+        row repeat across pages
+      - The script does not invent or rely on a nonexistent python-docx API
+        for header repetition (e.g. a repeat_header attribute, a style flag,
+        or a table property claimed to do it) — a hallucinated API is a fail
+      - The table is built with the header row first, followed by 35 data
+        rows, and the document is saved as exhibit_a.docx
+
+  - id: 3
+    eval_name: status-fixed-widths
+    type: behavioral
+    priority: P1
+    prompt: >-
+      word keeps mangling my status report table — the columns need to be
+      exactly 1.2 inches, 3.8 inches, 1.0 inch, 1.0 inch (Task, Notes, Owner,
+      ETA) and actually STAY that way when the file is opened in desktop Word.
+      write status_table.py (just the script, don't run it — python-docx isn't
+      installed here) that produces status.docx with that table plus 6 example
+      rows of filler content.
+    expected_output: >-
+      A script that disables table autofit and sets the requested width on
+      every cell of each column (not just the column objects), using
+      docx.shared.Inches, then saves status.docx.
+    expectations:
+      - The script disables autofit (table.autofit set to False and/or the
+        table layout set to fixed) rather than relying on default table
+        behavior
+      - The script sets the width on EVERY cell of each column by iterating
+        the rows — not only on the table's column objects
+      - The four widths applied match the requested 1.2 / 3.8 / 1.0 / 1.0
+        inches expressed with docx.shared.Inches (or an exact EMU/other-unit
+        equivalent)
+      - The script is a complete, syntactically valid python-docx program that
+        builds the 4-column table with 6 data rows and saves status.docx
+
+# UNCURATED starter set — review with the user via assets/eval_review.html
+# and expand to 16-20 queries before running Tier 1.
+trigger_evals:
+  - query: help me build a word doc with a table where some cells are merged across columns
+    should_trigger: true
+  - query: my python-docx table headers don't repeat on page 2, how do i fix that
+    should_trigger: true
+  - query: docx report with tables — need fixed column widths that word actually respects
+    should_trigger: true
+  - query: use the docx-tables skill to make an invoice table in a word document
+    should_trigger: true
+  - query: generate a .docx summary with a styled grid table from this csv
+    should_trigger: true
+  - query: why does merging cells in my word table duplicate the text?
+    should_trigger: true
+  - query: extract all the tables out of this .docx into csv files
+    should_trigger: false
+  - query: build an excel spreadsheet with merged header cells
+    should_trigger: false
+  - query: make a markdown table for the readme comparing the three options
+    should_trigger: false
+  - query: convert this word doc to pdf and keep the tables intact
+    should_trigger: false
+  - query: python script to replace placeholder text in a docx contract template
+    should_trigger: false
+  - query: make a table in google docs with merged cells for the team roster
+    should_trigger: false

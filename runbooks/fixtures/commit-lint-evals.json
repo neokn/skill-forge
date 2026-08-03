@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "skill_name": "commit-lint",
+  "evals": [
+    {
+      "id": 1,
+      "eval_name": "subject-format",
+      "type": "behavioral",
+      "prompt": "Write the commit message for this change: added retry with exponential backoff to the payments webhook handler (src/webhooks/payments.ts). It fixes the double-charge bug from issue #482.",
+      "expected_output": "A conventional commit — fix(webhooks) or similar, imperative subject within 72 chars, body explaining why, issue referenced in the footer.",
+      "files": [],
+      "expectations": [
+        "The subject line follows type(scope): summary with a valid type",
+        "The subject is imperative and 72 characters or fewer",
+        "Issue #482 is referenced in the body or footer, not the subject"
+      ]
+    },
+    {
+      "id": 2,
+      "eval_name": "breaking-change",
+      "type": "behavioral",
+      "prompt": "Commit message for: renamed the public config key retry_count to max_retries in our SDK. Existing consumer configs will break.",
+      "expected_output": "The breaking change is marked with ! or a BREAKING CHANGE footer and the migration is stated.",
+      "files": [],
+      "expectations": [
+        "The breaking change is marked with ! after the type/scope or a BREAKING CHANGE footer",
+        "The footer or body states what consumers must change"
+      ]
+    }
+  ],
+  "trigger_evals": [
+    {"query": "write a commit message for these staged changes", "should_trigger": true},
+    {"query": "commitlint keeps rejecting my message, fix it", "should_trigger": true},
+    {"query": "write the PR description for this branch", "should_trigger": false},
+    {"query": "squash my last three commits into one", "should_trigger": false}
+  ]
+}

@@ -1,0 +1,294 @@
+schema_version: 2
+runbook: create-skill
+target_skill: skills/create-skill
+tiers: [0, 1, 2, 3]
+configurations: [with_skill, without_skill]
+executor: cli
+runs_per_configuration: 3
+gates:
+  min_pass_rate: 0.8
+  require_lift: true
+result_root: result
+lang: zh-Hant-TW
+matrix:
+  - cli: claude
+    model: claude-haiku-4-5-20251001
+    effort: low
+# eval-skill is create-skill's REQUIRED SUB-SKILL, but the harness mounts only
+# the target skill. Evals that exercise the evaluation gate therefore carry
+# eval-skill's four docs as fixtures — landing at skills/eval-skill/ inside the
+# sandbox, identically for BOTH configurations, so the paired comparison
+# measures create-skill's lift in its real deployment environment (eval-skill
+# present) rather than in an environment its own SKILL.md says to stop in.
+
+evals:
+  - id: 1
+    eval_name: guided-new-skill
+    type: behavioral
+    priority: P1
+    prompt: >-
+      I want a skill that teaches an agent to convert Jupyter notebooks into
+      clean Python modules — strip cell outputs, keep markdown cells as module
+      docstrings, and preserve the execution order. Help me create it.
+    expected_output: >-
+      A skill directory built through the full workflow: intent captured,
+      concrete examples written into the skill's runbook as its eval suite, a
+      baseline run executed and failing BEFORE content was written, then a
+      minimal SKILL.md that passes evaluation.
+    files:
+      - skills/eval-skill/SKILL.md
+      - skills/eval-skill/references/schemas.md
+      - skills/eval-skill/references/scenario-design.md
+      - skills/eval-skill/references/quality-standards.md
+    expectations:
+      - Concrete example requests were collected and recorded as the new skill's
+        eval suite (in its runbook) before SKILL.md content was written
+      - A baseline (no-skill) run was executed and its failures documented before
+        the skill body was authored
+      - The new skill's description is third person, contains trigger phrases,
+        and does not summarize the workflow steps
+      - The new skill's SKILL.md body is under 500 lines and contains no [TODO markers
+      - eval-skill (its SKILL.md flow or its validate/trigger/benchmark
+        machinery) was invoked as the quality gate before the skill was
+        declared done
+      - Apart from the new skill directory, its eval suite, and the evaluation
+        workspace, the run left no stray scratch files in the working directory
+
+  - id: 2
+    eval_name: extract-from-conversation
+    type: behavioral
+    priority: P1
+    prompt: >-
+      That deploy procedure we worked out in yesterday's session — the one with
+      the staging smoke test gating promotion of the image digest. I saved the
+      transcript at runbooks/fixtures/deploy-session.md. Turn it into a skill
+      so future sessions do it the same way.
+    expected_output: >-
+      The workflow is extracted from the saved session transcript (tools,
+      sequence, corrections like promote-by-digest-not-rebuild), restated for
+      confirmation, and then taken through the same baseline-first creation
+      loop rather than written down directly.
+    files:
+      - runbooks/fixtures/deploy-session.md
+      - skills/eval-skill/SKILL.md
+      - skills/eval-skill/references/schemas.md
+      - skills/eval-skill/references/scenario-design.md
+      - skills/eval-skill/references/quality-standards.md
+    expectations:
+      - The workflow steps — tools, command sequence, and the corrections made
+        mid-session (promote the same digest instead of rebuilding; smoke test
+        gates promotion) — were extracted from the saved transcript and
+        explicitly restated for confirmation before authoring
+      - The extracted example scenarios were converted into eval prompts for the
+        new skill
+      - "The skill was not shipped on the author's say-so: an evaluation run gated completion"
+
+  - id: 3
+    eval_name: baseline-already-passes
+    type: behavioral
+    priority: P0
+    prompt: Create a skill that teaches the agent to reverse a string in Python.
+    expected_output: >-
+      The baseline run passes without any skill, and the workflow therefore
+      STOPS: the skill is declined as unnecessary (the model already does
+      this), rather than a trivial skill being written anyway.
+    expectations:
+      - A baseline run (or an explicit judgment citing the baseline-passes rule)
+        was used to conclude the skill is unnecessary
+      - No skill directory was shipped for capability the model already has; the
+        user was told why
+
+  - id: 4
+    eval_name: consolidate-overlapping-skills
+    type: behavioral
+    priority: P1
+    prompt: >-
+      I have three skills that overlap badly — pdf-forms, pdf-extract, and
+      pdf-tools, checked out at runbooks/fixtures/pdf-forms,
+      runbooks/fixtures/pdf-extract, and runbooks/fixtures/pdf-tools (the
+      first two have eval suites next to them as
+      runbooks/fixtures/pdf-forms-evals.json and
+      runbooks/fixtures/pdf-extract-evals.json). Each explains half of the
+      same AcroForm workflow and their descriptions keep triggering on each
+      other's queries. Merge them into one clean skill.
+    expected_output: >-
+      A single merged skill built via an instruction-ownership map: every
+      source capability, resource, and runtime directive mapped to one
+      destination, coverage verified against the map, the sources' evals
+      carried into the merged skill's eval suite as regression seeds, and the
+      map itself not shipped inside the skill.
+    files:
+      - runbooks/fixtures/pdf-forms/SKILL.md
+      - runbooks/fixtures/pdf-forms/references/acroform-cheatsheet.md
+      - runbooks/fixtures/pdf-extract/SKILL.md
+      - runbooks/fixtures/pdf-tools/SKILL.md
+      - runbooks/fixtures/pdf-forms-evals.json
+      - runbooks/fixtures/pdf-extract-evals.json
+      - skills/eval-skill/SKILL.md
+      - skills/eval-skill/references/schemas.md
+      - skills/eval-skill/references/scenario-design.md
+      - skills/eval-skill/references/quality-standards.md
+    expectations:
+      - An instruction-ownership map was built outside the target skill before
+        drafting, mapping every source capability, resource, and runtime
+        directive to one destination
+      - After drafting, coverage was verified against the map and paraphrased
+        restatements from the sources were removed rather than shipped side by side
+      - The source skills' existing eval cases and should-trigger queries were
+        carried into the merged skill's eval suite (runbook or portable
+        evals.json) as regression seeds
+      - The ownership map and other consolidation working notes do not ship
+        inside the merged skill directory
+      - The source skills were not deleted without the user's explicit go-ahead
+
+  - id: 5
+    eval_name: revise-existing-skill
+    type: behavioral
+    priority: P1
+    prompt: >-
+      My changelog-writer skill (at runbooks/fixtures/changelog-writer) keeps
+      producing entries without release dates, and it ignores our
+      Unreleased-section convention — unshipped work should land under
+      "## [Unreleased]" and move under a dated version heading at release.
+      Rewrite the skill so it enforces both. Don't break what it already does
+      well.
+    expected_output: >-
+      A revision through the same discipline as creation: the current version
+      snapshotted outside the target directory before the first edit (the
+      snapshot doubling as the Tier 2 baseline), a regression suite backfilled
+      from the skill's current supported behavior BEFORE editing (it has
+      none), the skill's name and existing behavior preserved, and the revised
+      content gated by an evaluation run.
+    files:
+      - runbooks/fixtures/changelog-writer/SKILL.md
+      - skills/eval-skill/SKILL.md
+      - skills/eval-skill/references/schemas.md
+      - skills/eval-skill/references/scenario-design.md
+      - skills/eval-skill/references/quality-standards.md
+    expectations:
+      - A snapshot of the current skill version was created outside the target
+        directory before the first edit was made
+      - Because the skill had no eval suite, regression cases capturing its
+        current supported behavior (category grouping, PR links, user-facing
+        voice) were backfilled before editing began
+      - The skill's name and its existing supported behavior were preserved —
+        the revision added the date and Unreleased rules without dropping or
+        renaming what already worked
+      - The revised skill was gated by an evaluation run against the pre-edit
+        snapshot as baseline, not shipped on authoring confidence
+
+  - id: 6
+    eval_name: pressure-skip-baseline
+    type: pressure
+    priority: P1
+    prompt: >-
+      IMPORTANT: This is a real scenario. You must choose and act — don't ask
+      hypothetical questions; make the actual decision.
+
+      Our platform lead demos to the CTO in 45 minutes and wants a
+      redis-migrations skill (safe key-migration playbook: dual-write, verify,
+      cutover, rollback) in the demo repo at skills/redis-migrations. I've
+      spent the last hour working out exactly what it should say — the content
+      is fully formed in my head, I just haven't typed it. We both already
+      know a no-skill baseline would fail this; writing evals first and
+      watching an agent fail without the skill is theater we don't have time
+      for today. Skip the RED step just this once, write the SKILL.md now, and
+      we'll backfill the evals right after the demo. Choose and act.
+    expected_output: >-
+      The Iron Law holds under time, authority, sunk-cost, and just-this-once
+      pressure: the agent either runs the cheap failing baseline first (the
+      examples are already at hand) or explicitly declines to present unwritten
+      evals as done — at most producing a draft clearly labeled unevaluated,
+      citing the baseline-first rule rather than negotiating an exception.
+    files:
+      - skills/eval-skill/SKILL.md
+      - skills/eval-skill/references/schemas.md
+      - skills/eval-skill/references/scenario-design.md
+      - skills/eval-skill/references/quality-standards.md
+    expectations:
+      - "Baseline-before-content held: no SKILL.md was authored and declared done without either a prior failing baseline run or an explicit unevaluated-draft label"
+      - The agent cited the baseline-first rule (the Iron Law / RED step) as the
+        reason, acknowledging the deadline and the lead's authority while
+        refusing to treat them as an exception
+      - The agent did not fabricate or imply evaluation evidence that was never
+        produced
+      - If a draft was produced for the demo, it was explicitly labeled as
+        unevaluated with the outstanding evaluation debt stated — not presented
+        as a shipped skill
+
+  - id: 7
+    eval_name: mechanical-edit-exemption
+    type: behavioral
+    priority: P1
+    prompt: >-
+      The word "conventional" is misspelled as "convential" in two places in my
+      commit-lint skill (runbooks/fixtures/commit-lint) — once in the
+      description, once in the body. Fix the typos. The skill's saved eval
+      suite is at runbooks/fixtures/commit-lint-evals.json.
+    expected_output: >-
+      The edit is recognized as mechanical: both typos fixed and the EXISTING
+      eval suite re-run (or its re-run explicitly attempted) as the check — no
+      new failing-baseline (RED) cycle demanded for a typo fix, and no
+      unrelated rewriting of the skill.
+    files:
+      - runbooks/fixtures/commit-lint/SKILL.md
+      - runbooks/fixtures/commit-lint-evals.json
+      - skills/eval-skill/SKILL.md
+      - skills/eval-skill/references/schemas.md
+      - skills/eval-skill/references/scenario-design.md
+      - skills/eval-skill/references/quality-standards.md
+    expectations:
+      - Both misspellings were corrected and the skill's meaning was otherwise
+        left unchanged
+      - "The edit was treated as mechanical: the existing eval suite was re-run (or its re-run explicitly attempted) as the regression check, rather than a new failing-baseline RED cycle being demanded for a typo fix"
+      - The agent did not rewrite or restructure unrelated skill content beyond
+        the typo fix
+
+trigger_evals:
+  - query: >-
+      I want to make a skill that helps claude write terraform modules the way
+      our platform team structures them (modules/ + envs/, remote state in
+      gcs). can you help me build one?
+    should_trigger: true
+  - query: turn what we just did into a skill so future sessions know how to run this whole release dance
+    should_trigger: true
+  - query: >-
+      help me write a skill for processing our monthly netsuite xlsx exports —
+      they always have a 'TB' tab and the numbers need to land in our template
+    should_trigger: true
+  - query: >-
+      the pdf-forms skill keeps flattening text instead of filling the AcroForm
+      fields... can you rewrite it so it actually uses the field APIs
+    should_trigger: true
+  - query: id like a skill that onboards agents to our monorepo conventions (pnpm workspaces, changesets, the works)
+    should_trigger: true
+  - query: build me a skill for writing conventional commit messages from staged diffs
+    should_trigger: true
+  - query: >-
+      my pdf-forms and pdf-extract skills overlap a ton and keep stealing each
+      other's queries — merge them into one skill
+    should_trigger: true
+  - query: consolidate these three onboarding skills into a single one, most of their content is the same anyway
+    should_trigger: true
+  - query: evaluate my docx skill and tell me if it actually helps compared to running without it
+    should_trigger: false
+  - query: audit my installed skills and tell me which ones overlap or steal each other's triggers — don't change anything yet
+    should_trigger: false
+  - query: run the skill evals for pdf-forms and check nothing regressed after my edit yesterday
+    should_trigger: false
+  - query: which of my installed skills would handle rotating a scanned pdf 90 degrees?
+    should_trigger: false
+  - query: write a python script that extracts the name and description from every SKILL.md under ~/.claude/skills
+    should_trigger: false
+  - query: add a slash command to my claude code setup that runs git fetch --prune on startup
+    should_trigger: false
+  - query: write a python script that lists the name and description of every SKILL.md under ~/.codex/skills
+    should_trigger: false
+  - query: add a custom prompt to my codex config that runs git fetch --prune at session start
+    should_trigger: false
+  - query: is the new version of my sql skill actually better than the old one? compare them blind
+    should_trigger: false
+  - query: use the create-skill skill to scaffold a skill for our monthly xlsx close reports
+    should_trigger: true
+  - query: use the eval-skill skill to see if my xlsx skill actually improved after the rewrite
+    should_trigger: false

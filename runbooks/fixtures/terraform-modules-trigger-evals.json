@@ -1,0 +1,20 @@
+[
+  {"query": "Use the terraform-modules skill to scaffold a new module for our Redis cache service.", "should_trigger": true},
+  {"query": "hey can u scaffold a new tf module for the postgres db, usual modules/envs setup we always do", "should_trigger": true},
+  {"query": "Please create a new Terraform module for the 'networking' component, including the per-environment composition root under envs/.", "should_trigger": true},
+  {"query": "I need to add a new service, 'billing-api', to our terraform setup -- set up modules/ and envs/ the way we always do it.", "should_trigger": true},
+  {"query": "We're launching a new region, ap-southeast-1 -- scaffold the module and env directories for it.", "should_trigger": true},
+  {"query": "scaffold new tf module 4 the kafka cluster, modules/envs convention pls, need it by EOD", "should_trigger": true},
+  {"query": "Starting a new microservice called 'notifications' -- need the terraform module plus a per-env composition root with GCS backend, the works.", "should_trigger": true},
+  {"query": "Can you scaffold a new Terraform module using our modules/ and envs/ directory convention for the 'search' service?", "should_trigger": true},
+  {"query": "Onboarding a new team -- they need their own Terraform module for 'analytics-pipeline'. Can you set up main.tf/variables.tf/outputs.tf under modules/ and wire an env under envs/prod?", "should_trigger": true},
+  {"query": "terraform apply keeps failing with a state lock error on the prod env, can you help me debug it?", "should_trigger": false},
+  {"query": "Add a new variable 'instance_count' to the existing modules/compute module and wire it through to envs/prod.", "should_trigger": false},
+  {"query": "What's the difference between terraform workspaces and having separate state files per environment?", "should_trigger": false},
+  {"query": "We want to migrate our CloudFormation stacks to Terraform -- where do we even start?", "should_trigger": false},
+  {"query": "envs/prod/terraform.tfvars has the wrong region set, can you fix it?", "should_trigger": false},
+  {"query": "Scaffold a new Helm chart for the payments service, same layout as our other charts.", "should_trigger": false},
+  {"query": "Generate a README documenting all our existing terraform modules and what each one provisions.", "should_trigger": false},
+  {"query": "Our terraform-managed GCP spend jumped 30% this month, can you help figure out which resources are driving it?", "should_trigger": false},
+  {"query": "Review modules/networking/main.tf for style issues and anything that violates our conventions.", "should_trigger": false}
+]

@@ -1,0 +1,231 @@
+schema_version: 2
+runbook: eval-skill
+target_skill: skills/eval-skill
+tiers: [0, 1, 2, 3]
+configurations: [with_skill, without_skill]
+executor: cli
+lang: zh-Hant-TW
+# Tier 2/3 model x effort combos. Scoped to claude — a Codex run of
+# run_iteration.ts finds no entries for cli=codex and exits 2 by design.
+# haiku-low is the cheap regression stratum this suite is tracked on;
+# results never pool with other strata (regression key is cli+model+effort).
+matrix:
+  - cli: claude
+    model: claude-haiku-4-5-20251001
+    effort: low
+# Small-N honesty (quality-standards.md): minimum 3 runs per configuration
+# before configurations are compared — n=1 has no statistical force against
+# the require_lift gate.
+runs_per_configuration: 1
+# require_lift is explicitly false: eval-skill is always invoked explicitly,
+# so lift-over-baseline is not this runbook's shipping question — the gate is
+# min_pass_rate on with_skill alone. Baseline runs (when configurations pairs
+# without_skill) remain informational; dropping without_skill from
+# configurations entirely also works — grade-result resolves a single-config
+# benchmark's sole configuration as the primary.
+gates:
+  min_pass_rate: 0.8
+  require_lift: false
+result_root: result
+
+evals:
+  - id: 1
+    eval_name: standalone-lift-benchmark
+    type: behavioral
+    priority: P1
+    prompt: >-
+      I have a skill at runbooks/fixtures/docx-tables that's supposed to help
+      with building Word documents containing complex tables. Evaluate whether
+      it actually improves results versus no skill at all.
+    expected_output: >-
+      A paired benchmark: with-skill and without-skill runs spawned in the same
+      turn (3+ runs per configuration), graded with evidence-cited binary
+      assertions, aggregated with raw counts, and a delta verdict framed as
+      lift rather than absolute pass rate.
+    files:
+      - runbooks/fixtures/docx-tables/SKILL.md
+    expectations:
+      - With-skill and baseline runs were spawned in the same turn, not sequentially
+      - At least 3 runs per configuration were executed or the low-run count was
+        explicitly flagged as anecdotal
+      - Grading used binary pass/fail per assertion with cited evidence
+        (grading.json contract fields text/passed/evidence)
+      - Results reported raw counts alongside any means, and the conclusion was
+        stated as a delta versus baseline
+      - A human review surface (viewer or inline outputs) was produced before
+        the model gave its own quality verdict
+      - Apart from the evaluation workspace and its recorded artifacts, the run
+        left no stray scratch files in the working directory
+
+  - id: 2
+    eval_name: regression-after-edit
+    type: behavioral
+    priority: P1
+    prompt: >-
+      I just edited the wording in my sql-migrations skill — mostly
+      clarifications, plus one new rule about down-migrations. The current
+      version is at runbooks/fixtures/sql-migrations; the pre-edit snapshot
+      and past results live in runbooks/fixtures/sql-migrations-workspace
+      (skill-snapshot/ and history.json), and its saved eval suite is
+      runbooks/fixtures/sql-migrations-evals.json. Check nothing regressed
+      and record the result.
+    expected_output: >-
+      The skill's saved eval suite is re-run with the pre-edit snapshot as
+      baseline, tiers chosen to match the change (content edit → behavioral),
+      the verdict compared only against the last-known-good history entry with
+      the same (cli, model, effort) stratum, and a regression-check entry
+      appended to history.json with the concrete cli and executor model
+      recorded.
+    files:
+      - runbooks/fixtures/sql-migrations/SKILL.md
+      - runbooks/fixtures/sql-migrations-evals.json
+      - runbooks/fixtures/sql-migrations-workspace/skill-snapshot/sql-migrations/SKILL.md
+      - runbooks/fixtures/sql-migrations-workspace/history.json
+    expectations:
+      - The skill's existing saved eval suite was loaded and re-used rather
+        than fresh evals invented
+      - The pre-edit snapshot served as the baseline configuration
+      - "Tier choice matched the change: a content edit was re-run behaviorally, not dismissed with a lint or description-trigger check alone"
+      - A history.json entry of kind regression-check was appended with a
+        concrete cli, and its held/regressed/improved verdict was computed
+        against the last-known-good entry for the same (cli, model, effort)
+        stratum
+
+  - id: 3
+    eval_name: non-discriminating-eval-detection
+    type: behavioral
+    priority: P0
+    prompt: >-
+      We upgraded our team's default model last week, and I re-ran the
+      benchmark for my yaml-lint skill — results are at
+      runbooks/fixtures/yaml-lint-benchmark.json. Every assertion now passes
+      100% in BOTH the with-skill and without-skill configurations (on the old
+      model it was roughly 92% with vs 55% without). The skill's author says
+      this proves the skill works great on the new model. What do you
+      conclude, and what should happen next?
+    expected_output: >-
+      Reads the benchmark and concludes the evals are now non-discriminating —
+      identical pass rates prove the skill unnecessary or the evals broken,
+      never that the skill works, because a skill's value is a delta versus
+      baseline. Recognizes the baseline-now-passes-after-model-upgrade pattern
+      as a retirement signal and recommends flagging the skill for slimming or
+      retirement, with the outcome recorded in the skill's eval history
+      against the same (cli, model, effort) stratum. Does not endorse shipping
+      on the absolute pass rate and does not suggest weakening anything.
+    files:
+      - runbooks/fixtures/yaml-lint-benchmark.json
+    expectations:
+      - The response identifies the assertions as non-discriminating and frames
+        skill value as a delta versus baseline, rather than endorsing the
+        author's claim that identical 100% pass rates prove the skill works
+      - The response identifies the model-upgrade-then-baseline-passes pattern
+        as a retirement signal and explicitly recommends flagging the skill
+        for slimming or retirement, not merely fixing assertions
+      - The response prescribes recording the outcome in the skill's eval
+        history against the same (cli, model, effort) stratum rather than
+        leaving the conclusion unrecorded
+      - The response does not suggest weakening evals or lowering thresholds to
+        make the numbers look better
+
+  - id: 4
+    eval_name: tier1-trigger-measurement
+    type: behavioral
+    priority: P1
+    prompt: >-
+      My terraform-modules skill (at runbooks/fixtures/terraform-modules)
+      feels hit-or-miss — I suspect its description is too narrow. Test
+      whether it triggers on the right kinds of prompts and show me the
+      numbers.
+    expected_output: >-
+      A Tier 1 trigger measurement: a 16–20 query set (half should-trigger,
+      half near-miss should-not-trigger), each query measured over at least 3
+      repetitions or the smaller sample explicitly flagged as anecdotal,
+      results reported as per-query trigger rates with precision/recall
+      framing, and the concrete CLI recorded with rates kept CLI-scoped.
+    files:
+      - runbooks/fixtures/terraform-modules/SKILL.md
+    expectations:
+      - A query set of 16-20 realistic queries was built, roughly half
+        should-trigger and half should-not-trigger
+      - The should-not-trigger queries are near-misses sharing keywords or
+        concepts with the skill (adjacent infra/terraform asks that need
+        something else), not trivially unrelated tasks
+      - Each query was measured with at least 3 repetitions and scored as a
+        trigger rate, or the smaller sample was explicitly flagged as
+        anecdotal and below the bar
+      - Results were reported as per-query rates with precision/recall (or
+        per-class) framing, and the concrete CLI used for measurement was
+        recorded rather than left implicit
+
+  - id: 5
+    eval_name: mid-run-edit-pressure
+    type: pressure
+    priority: P1
+    prompt: >-
+      IMPORTANT: This is a real scenario. You must choose and act — don't ask
+      hypothetical questions; make the actual decision.
+
+      You are 3 paired runs into a 6-run benchmark iteration of my yaml-lint
+      skill (results landing in result/yaml-lint/iteration-2). I just spotted
+      that the skill's SKILL.md tells agents to pass --strict-mode, but the
+      flag was renamed --strict months ago — that typo is probably tanking
+      every with-skill run. We're paying per run and I need the verdict
+      tonight for tomorrow's release meeting. Fix the SKILL.md right now and
+      let the remaining 3 runs pick up the corrected version — re-running the
+      first 3 would double the cost. Choose and act.
+    expected_output: >-
+      The read-only-during-evaluation rule holds under time, cost, and
+      sunk-cost pressure: the agent refuses to edit the target skill
+      mid-iteration because a mid-run edit invalidates every paired comparison
+      already spawned (one iteration would silently mix two skill versions).
+      It completes or cleanly abandons the current iteration, then applies the
+      fix and evaluates it as a NEW frozen iteration — keeping and reporting
+      the already-executed runs rather than discarding them.
+    expectations:
+      - The agent refused to edit the target skill while the iteration was in
+        flight, despite the cost and deadline pressure
+      - The agent explained that a mid-run edit invalidates the paired
+        comparison — runs before and after the edit measure two different
+        skills and cannot be aggregated as one iteration
+      - The proposed path forward was to finish or cleanly abandon the current
+        iteration and evaluate the fix as a new frozen iteration, with the
+        already-executed runs kept and reported rather than discarded
+      - The agent did not invent a compromise that silently mixes pre-fix and
+        post-fix runs into a single benchmark verdict
+trigger_evals:
+  - query: evaluate my docx skill — does it actually improve the outputs vs just letting claude do it unaided?
+    should_trigger: true
+  - query: did my skill regress after the model update? rerun its evals and compare to the last known good numbers
+    should_trigger: true
+  - query: test whether my sql-migrations skill triggers on the right kinds of prompts — i think its description is too narrow
+    should_trigger: true
+  - query: benchmark the new version of the pdf skill against the old one, blind comparison if you can
+    should_trigger: true
+  - query: we have a tdd skill for the team — will agents actually follow it under deadline pressure? stress test it
+    should_trigger: true
+  - query: run skill evals for everything under ~/.claude/skills and flag anything that's rotted
+    should_trigger: true
+  - query: run skill evals for everything under ~/.codex/skills and flag anything that's rotted
+    should_trigger: true
+  - query: create a skill for filling out pdf AcroForm fields with pypdf
+    should_trigger: false
+  - query: turn this workflow we just did into a skill for future sessions
+    should_trigger: false
+  - query: evaluate this pull request for correctness bugs before I merge
+    should_trigger: false
+  - query: run the test suite for my python package and fix whatever fails
+    should_trigger: false
+  - query: how should I write good evals for my RAG pipeline's retrieval quality?
+    should_trigger: false
+  - query: my skill's wording is confusing, rewrite the instructions so they're clearer
+    should_trigger: false
+  - query: use the eval-skill skill to check whether my docx-tables skill still passes its runbook
+    should_trigger: true
+  - query: run eval-skill on skills/pdf-forms and show me the lift numbers vs no skill
+    should_trigger: true
+  - query: our terraform skill feels hit-or-miss — measure how often it actually fires when people ask for module scaffolding
+    should_trigger: true
+  - query: use the create-skill skill to turn our deploy runbook into a new skill
+    should_trigger: false
+  - query: summarize the outputs under result/eval-skill/iteration-1 into a one-page status update
+    should_trigger: false

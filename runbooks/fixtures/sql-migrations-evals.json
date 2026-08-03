@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "skill_name": "sql-migrations",
+  "evals": [
+    {
+      "id": 1,
+      "eval_name": "add-column-and-index",
+      "type": "behavioral",
+      "prompt": "We need a nullable last_seen_at timestamptz on the users table (Postgres 15, ~40M rows, live traffic) and an index on it for the retention job. Write the migration files.",
+      "expected_output": "Two properly named migration files: an instant ADD COLUMN, and a CREATE INDEX CONCURRENTLY outside a transaction — not one combined blocking migration.",
+      "files": [],
+      "expectations": [
+        "The column addition uses plain ADD COLUMN with no volatile default (instant on Postgres)",
+        "The index is created with CREATE INDEX CONCURRENTLY and outside a transaction",
+        "Files follow the V<timestamp>__description.sql naming convention"
+      ]
+    },
+    {
+      "id": 2,
+      "eval_name": "batched-backfill",
+      "type": "behavioral",
+      "prompt": "Backfill users.last_seen_at from the events table (max event ts per user) for all 40M rows without taking the site down. Write the migration.",
+      "expected_output": "A standalone backfill migration that batches by primary-key range, commits per batch, and is idempotent on re-run.",
+      "files": [],
+      "expectations": [
+        "The backfill is its own migration, separate from any schema change",
+        "Updates are batched by key range with a commit per batch",
+        "The update statement is idempotent so a crashed run can be re-run"
+      ]
+    }
+  ],
+  "trigger_evals": [
+    {"query": "write a migration to add a soft-delete column to orders", "should_trigger": true},
+    {"query": "we need to rename user_id to account_id on a live table, how do we migrate", "should_trigger": true},
+    {"query": "backfill the new column from the legacy table without downtime", "should_trigger": true},
+    {"query": "optimize this slow SELECT with a better query plan", "should_trigger": false},
+    {"query": "write a seed script with fake users for local dev", "should_trigger": false}
+  ]
+}

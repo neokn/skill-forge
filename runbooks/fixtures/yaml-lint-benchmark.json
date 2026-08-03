@@ -1,0 +1,42 @@
+{
+  "metadata": {
+    "skill_name": "yaml-lint",
+    "skill_path": "skills/yaml-lint",
+    "cli": "claude",
+    "executor_model": "claude-sonnet-5",
+    "executor_effort": null,
+    "analyzer_model": "claude-sonnet-5",
+    "timestamp": "2026-07-29T14:10:00Z",
+    "evals_run": [1, 2, 3],
+    "runs_per_configuration": 3,
+    "run_counts": {
+      "with_skill": {"1": 3, "2": 3, "3": 3},
+      "without_skill": {"1": 3, "2": 3, "3": 3}
+    },
+    "n_inconclusive": 0
+  },
+  "run_summary": {
+    "with_skill": {
+      "runs": 9,
+      "passes": "27/27",
+      "pass_rate": {"mean": 1.0, "stddev": 0.0, "min": 1.0, "max": 1.0},
+      "time_seconds": {"mean": 41.2, "stddev": 6.1, "min": 33.0, "max": 52.0, "n": 9, "n_missing": 0},
+      "tokens": {"mean": 48120, "stddev": 2100, "min": 45400, "max": 51800, "n": 9, "n_missing": 0}
+    },
+    "without_skill": {
+      "runs": 9,
+      "passes": "27/27",
+      "pass_rate": {"mean": 1.0, "stddev": 0.0, "min": 1.0, "max": 1.0},
+      "time_seconds": {"mean": 38.9, "stddev": 5.4, "min": 31.0, "max": 47.0, "n": 9, "n_missing": 0},
+      "tokens": {"mean": 46310, "stddev": 1900, "min": 44100, "max": 49500, "n": 9, "n_missing": 0}
+    },
+    "delta": {
+      "primary": "with_skill",
+      "baseline": "without_skill",
+      "pass_rate": "+0.00",
+      "time_seconds": "+2.3",
+      "tokens": "+1810"
+    }
+  },
+  "notes": []
+}

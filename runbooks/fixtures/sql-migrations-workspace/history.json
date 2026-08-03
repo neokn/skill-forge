@@ -1,0 +1,36 @@
+{
+  "schema_version": 2,
+  "started_at": "2026-07-18T09:00:00Z",
+  "skill_name": "sql-migrations",
+  "current_best": "v1",
+  "iterations": [
+    {
+      "version": "v0",
+      "parent": null,
+      "kind": "baseline",
+      "cli": "claude",
+      "model": "claude-haiku-4-5-20251001",
+      "effort": "low",
+      "grader_model": "claude-sonnet-5",
+      "timestamp": "2026-07-18T09:40:00Z",
+      "expectation_pass_rate": 0.33,
+      "raw": "2/6",
+      "grading_result": "baseline",
+      "is_current_best": false
+    },
+    {
+      "version": "v1",
+      "parent": "v0",
+      "kind": "improvement",
+      "cli": "claude",
+      "model": "claude-haiku-4-5-20251001",
+      "effort": "low",
+      "grader_model": "claude-sonnet-5",
+      "timestamp": "2026-07-18T11:05:00Z",
+      "expectation_pass_rate": 0.83,
+      "raw": "5/6",
+      "grading_result": "won",
+      "is_current_best": true
+    }
+  ]
+}

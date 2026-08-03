@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "skill_name": "pdf-extract",
+  "evals": [
+    {
+      "id": 1,
+      "eval_name": "harvest-form-values",
+      "type": "behavioral",
+      "prompt": "Pull every form field value out of the 30 signed onboarding PDFs in ./inbox and give me one CSV row per document — checkbox fields as true/false, not /Yes and /Off.",
+      "expected_output": "A CSV built from get_fields() values with checkbox export names normalized to booleans.",
+      "files": [],
+      "expectations": [
+        "Field values were read via the form field APIs, not regexed out of page text",
+        "Checkbox export names were normalized to booleans in the output"
+      ]
+    }
+  ],
+  "trigger_evals": [
+    {"query": "get all the field values out of these filled pdf forms into a csv", "should_trigger": true},
+    {"query": "extract the text from chapter 3 of this pdf", "should_trigger": true},
+    {"query": "rotate every page of this scan 90 degrees", "should_trigger": false}
+  ]
+}
