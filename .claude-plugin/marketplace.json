@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-marketplace.json",
+  "name": "skill-forge",
+  "owner": {
+    "name": "Neo Kusanagi",
+    "url": "https://github.com/neokn"
+  },
+  "description": "Self-hosted marketplace for the skill-forge toolkit.",
+  "plugins": [
+    {
+      "name": "skill-forge",
+      "source": "./",
+      "description": "Author and evaluate Claude Code skills: create-skill scaffolds a skill test-first, eval-skill runs the Tier 0-3 harness that gates it before shipping."
+    }
+  ]
+}
