@@ -18,6 +18,7 @@
  * as `main`. */
 
 import {
+  assertDeclaredCarrier,
   assertFixtureExerciseDestination,
   pyJsonDumps,
   DEFAULT_TIMEOUT,
@@ -25,6 +26,7 @@ import {
   type ExecuteRunResult,
 } from "../../../../core/domain/run_behavioral";
 import type { RunBehavioralUseCase } from "../../../../core/application/use-cases/run_behavioral";
+import { validateEvals } from "../../../../core/application/services/runbook";
 import { UsageError } from "../../../../shared/errors";
 
 /** Signals a CLI-usage failure whose message is already on stderr; main()
@@ -62,7 +64,8 @@ const USAGE = `usage: ${PROG} [-h] --cli {claude,codex}
                          WORKSPACE --run-number RUN_NUMBER
                          [--skill-dir SKILL_DIR] [--model MODEL]
                          [--effort EFFORT] [--timeout TIMEOUT]
-                         [--keep-sandbox] [--repo-root REPO_ROOT] [--stream]`;
+                         [--keep-sandbox] [--repo-root REPO_ROOT] [--stream]
+                         [--override-executor]`;
 
 /** Short, hand-written stand-in for argparse's auto-generated `-h`/`--help`
  * output. Not a byte-for-byte reproduction of argparse's usage-block
@@ -97,7 +100,11 @@ options:
                         files[] entries (default: cwd)
   --stream              live observability: mirror events into a per-run
                         run-<N>.live.jsonl (removed on success) and print
-                        one-line event summaries to stderr`;
+                        one-line event summaries to stderr
+  --override-executor   force a hermetic cli-carrier run for a primary-arm
+                        configuration even though the runbook declares
+                        executor: subagent (results belong to the cli
+                        stratum)`;
 
 interface ParsedArgs {
   cli: string;
@@ -114,6 +121,7 @@ interface ParsedArgs {
   keepSandbox: boolean;
   repoRoot: string | null;
   stream: boolean;
+  overrideExecutor: boolean;
 }
 
 const INT_PATTERN = /^\s*[+-]?\d+\s*$/;
@@ -133,6 +141,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
   let stream = false;
   let keepSandbox = false;
   let repoRoot: string | null = null;
+  let overrideExecutor = false;
 
   let i = 0;
   while (i < argv.length) {
@@ -259,6 +268,13 @@ function parseCliArgs(argv: string[]): ParsedArgs {
         stream = true;
         i += 1;
         break;
+      case "--override-executor":
+        if (inlineValue !== null) {
+          throw new CliUsageError(`argument --override-executor: ignored explicit argument '${inlineValue}'`);
+        }
+        overrideExecutor = true;
+        i += 1;
+        break;
       default:
         throw new CliUsageError(`unrecognized arguments: ${token}`);
     }
@@ -292,6 +308,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     keepSandbox,
     repoRoot,
     stream,
+    overrideExecutor,
   };
 }
 
@@ -334,6 +351,19 @@ function loadEvals(
       const message = err instanceof Error ? err.message : String(err);
       console.error(`ERROR: failed to read eval set ${args.evalSet}: ${message}`);
       throw new CliUsageError();
+    }
+    // The runbook carrier got this inside loadRunbook; the portable eval-set
+    // carrier has no such gate, and schemas.md gives the two an identical
+    // field contract -- so validate here rather than leaving one authoring
+    // surface guarded and the other not.
+    const evalsRaw = suite["evals"];
+    if (evalsRaw !== undefined && evalsRaw !== null) {
+      try {
+        validateEvals(evalsRaw, `eval set ${args.evalSet}`);
+      } catch (err) {
+        console.error(`ERROR: ${err instanceof Error ? err.message : String(err)}`);
+        throw new CliUsageError();
+      }
     }
   }
   const evals = suite["evals"];
@@ -382,6 +412,22 @@ export function createMain(deps: RunBehavioralUseCase): (argv: string[]) => Prom
       return 2;
     }
 
+    // Executor-carrier guard (runbook mode only -- an eval-set declares no
+    // carrier): under `executor: subagent` this hermetic executor serves
+    // only baseline arms; refuse a primary-arm configuration BEFORE any
+    // workspace content is written. --override-executor forces the run.
+    if (args.runbook) {
+      try {
+        assertDeclaredCarrier(suite["executor"], args.configuration, args.overrideExecutor);
+      } catch (err) {
+        if (err instanceof UsageError) {
+          console.error(`ERROR: ${err.message}`);
+          return 2;
+        }
+        throw err;
+      }
+    }
+
     // Fixture-exercise guard: refuse BEFORE any executor is spawned or any
     // workspace content written. Covers both the suite's own target_skill
     // (runbook mode; a portable eval-set may carry one too) and an explicit
@@ -402,7 +448,13 @@ export function createMain(deps: RunBehavioralUseCase): (argv: string[]) => Prom
 
     const evalSpec = evals.find((e) => e.id === args.evalId) ?? null;
     if (evalSpec === null) {
-      console.error(`ERROR: eval id ${args.evalId} not found in evals[]`);
+      // Name what IS selectable: the suite is validated by now, so an
+      // unmatched id is a plain typo and the available ids are the answer.
+      const available = evals.map((e) => e.id);
+      console.error(
+        `ERROR: eval id ${args.evalId} not found in evals[]` +
+          (available.length > 0 ? ` (available: ${available.join(", ")})` : " (evals[] is empty)"),
+      );
       return 2;
     }
 

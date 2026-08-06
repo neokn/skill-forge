@@ -116,7 +116,35 @@ trigger_evals:
   - query: "TODO: a realistic user request that should NOT trigger this skill"
     should_trigger: false
 
-evals: []   # TODO: Tier 2/3 evals -- see references/scenario-design.md; widen tiers to [0, 1, 2, 3] once written
+# Tier 2/3 evals. WHAT to write: references/scenario-design.md. The FIELD
+# CONTRACT below is references/schemas.md § eval-suite fields, and it is
+# enforced at load time -- a wrong-typed field fails the next command that
+# reads this file, naming evals[N].<field>, before any run starts.
+#   id            required, UNIQUE INTEGER (this is what --eval-id selects; a
+#                 slug here is the single most common authoring mistake)
+#   eval_name     required slug -- also the run's workspace directory name
+#   type          behavioral (Tier 2) | pressure (Tier 3)
+#   prompt        required; the task the executor receives, and the ONLY part
+#                 of this entry it ever sees (expectations stay blind to it)
+#   priority      optional P0 | P1 | P2
+#   expected_output  human-readable description of success
+#   expectations  verifiable assertions; may stay empty while drafting, but
+#                 grading needs them
+#   files         optional fixture paths, e.g. runbooks/fixtures/sample.pdf
+# Delete this block and uncomment the skeleton once you author the first eval;
+# widen tiers above to [0, 1, 2, 3] at the same time.
+evals: []
+# evals:
+#   - id: 1
+#     eval_name: TODO-descriptive-slug
+#     type: behavioral
+#     priority: P1
+#     prompt: >-
+#       TODO: the user's request, verbatim as they would type it
+#     expected_output: >-
+#       TODO: what a good response looks like
+#     expectations:
+#       - "TODO: a checkable assertion about the output"
 `;
 }
 

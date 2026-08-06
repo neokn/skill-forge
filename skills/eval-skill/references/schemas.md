@@ -188,6 +188,10 @@ The versioned eval suite — the `evals[]` / `trigger_evals[]` sections of a run
 - `evals[].expectations`: verifiable assertion statements (empty while drafting; required before grading)
 - `trigger_evals[]`: Tier 1 query set (see scenario-design.md for design rules)
 
+**Enforced at load, in both carriers.** `evals[]` is validated when the suite is read — by `loadRunbook` for a runbook, and by `run-behavioral`'s eval-set branch for the portable `evals.json` — so a shape error is reported against the file that contains it, naming `evals[N].<field>`, before any run starts. `id` (unique integer), `eval_name`, and `prompt` are required; `type`, `priority`, and `files` are checked when present. `expected_output` and `expectations` are deliberately not required at load (the latter is legal empty "while drafting"), and unknown keys pass through. An absent, null, or empty `evals` is legal — that is the freshly scaffolded shape.
+
+A non-integer `id` is the mistake this guard exists for: `--eval-id` selects a run by that value and parses integers only, so a slug there is unreachable by the very command the eval exists to feed — and before the guard it surfaced as an arg-parser complaint naming the flag, pointing away from the runbook. Duplicate ids are rejected for the same reason: lookup takes the first match, so a second eval sharing an id would silently never run.
+
 ## eval_metadata.json
 
 The per-eval, per-workspace copy of an eval-suite entry, written at `iteration-N/<eval-name>/eval_metadata.json` when the eval is dispatched. It freezes the eval's shape for this iteration so later grading and aggregation don't depend on the runbook suite still matching (the suite may have moved on).

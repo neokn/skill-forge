@@ -22,6 +22,7 @@
 import { basename, join } from "node:path";
 import type { FileSystemPort } from "../ports/file-system";
 import { MANIFEST_NAME } from "../../domain/freeze_inputs";
+import { assertDeclaredCarrier } from "../../domain/run_behavioral";
 import { buildCombos, comboWorkspace, type Combo } from "../../domain/run_iteration";
 import { UsageError } from "../../../shared/errors";
 
@@ -45,6 +46,10 @@ export interface RunRunbookOptions {
   /** Grader/reviewer reasoning-effort for both grade-result calls -- same
    * role as `graderModel` above, independent knob. */
   graderEffort: string | null;
+  /** Force the pipeline on a runbook declaring `executor: subagent` (this
+   * orchestrator is the cli carrier); forwarded to run-iteration so the
+   * nested step doesn't refuse on its own. */
+  overrideExecutor: boolean;
 }
 
 export interface RunRunbookDeps {
@@ -88,6 +93,18 @@ export async function runRunbook(deps: RunRunbookDeps, options: RunRunbookOption
     const message = err instanceof Error ? err.message : String(err);
     console.error(`ERROR: ${message}`);
     return 2;
+  }
+
+  // Executor-carrier guard: refuse a subagent-carrier runbook BEFORE
+  // freeze-inputs writes anything into the workspace.
+  try {
+    assertDeclaredCarrier(runbook["executor"], null, options.overrideExecutor);
+  } catch (err) {
+    if (err instanceof UsageError) {
+      console.error(`ERROR: ${err.message}`);
+      return 2;
+    }
+    throw err;
   }
 
   const targetSkill = typeof runbook["target_skill"] === "string" ? runbook["target_skill"] : "";
@@ -137,6 +154,7 @@ export async function runRunbook(deps: RunRunbookDeps, options: RunRunbookOption
   if (options.oldSkillDir !== null) runIterationArgv.push("--old-skill-dir", options.oldSkillDir);
   if (options.repoRoot !== null) runIterationArgv.push("--repo-root", options.repoRoot);
   if (options.stream) runIterationArgv.push("--stream");
+  if (options.overrideExecutor) runIterationArgv.push("--override-executor");
   code = await runStep("run-iteration", workspace, () => deps.steps.runIteration(runIterationArgv));
   if (code !== 0) return 2;
 

@@ -396,6 +396,51 @@ export function assertFixtureExerciseDestination(
   );
 }
 
+// ---------------------------------------------------------------------------
+// executor-carrier guard -- the sensor side of the runbook's declared
+// `executor` (schemas.md § runbook; per-carrier contracts:
+// references/execution-modes.md). Exists because the substitution it blocks
+// is otherwise SILENT: an agent that copies a baseline-arm run-behavioral
+// command and flips `--configuration` to the primary arm has quietly
+// promoted a subagent iteration to an unasked-for cli run -- wrong cost,
+// wrong result stratum, no report caveat.
+
+/** The paired comparison's PRIMARY-arm configuration names. Under
+ * `executor: subagent` these run as in-session subagents (the carrier's
+ * whole point); only the baseline arms stay on the hermetic CLI --
+ * `without_skill` by contract (a subagent baseline is not skill-free), and
+ * `old_skill` because a snapshot can't be mounted into a live session that
+ * already carries the new version. */
+export const PRIMARY_ARM_CONFIGURATIONS: ReadonlySet<string> = new Set(["with_skill", "new_skill"]);
+
+/** Enforce the carrier the runbook declares. Throws UsageError when
+ * `executor` is the literal "subagent" and the invocation belongs to the
+ * subagent side of that carrier's split: a primary-arm `configuration`, or
+ * `configuration: null` meaning a whole-batch orchestrator
+ * (run-iteration / run-runbook), which is the cli carrier regardless of
+ * arm. `override` (the --override-executor flag) forces the run through --
+ * its results then belong to the cli stratum, never comparable with
+ * subagent-carrier numbers. Any other `executor` value (including a
+ * missing one, for eval-set mode) passes untouched. */
+export function assertDeclaredCarrier(
+  executor: unknown,
+  configuration: string | null,
+  override: boolean,
+): void {
+  if (executor !== "subagent" || override) return;
+  if (configuration !== null && !PRIMARY_ARM_CONFIGURATIONS.has(configuration)) return;
+  const what =
+    configuration === null
+      ? "this batch orchestrator is the cli carrier"
+      : `configuration '${configuration}' is a primary arm, which that carrier runs as in-session subagents`;
+  throw new UsageError(
+    `runbook declares executor: subagent — ${what}. ` +
+      `Follow the subagent choreography (eval-skill SKILL.md § Runbooks; run-behavioral serves only baseline arms there), ` +
+      `edit the runbook's executor to 'cli' for a hermetic run, or pass --override-executor to force this one ` +
+      `(forced results belong to the cli stratum, never comparable with subagent-carrier numbers)`,
+  );
+}
+
 export function buildPrompt(evalSpec: EvalSpec): string {
   return evalSpec.prompt + PROMPT_SUFFIX;
 }

@@ -27,7 +27,7 @@ import {
   selfInvocation,
   type Combo,
 } from "../../../../core/domain/run_iteration";
-import { assertFixtureExerciseDestination, DEFAULT_TIMEOUT } from "../../../../core/domain/run_behavioral";
+import { assertDeclaredCarrier, assertFixtureExerciseDestination, DEFAULT_TIMEOUT } from "../../../../core/domain/run_behavioral";
 import { UsageError } from "../../../../shared/errors";
 import type { RunIterationUseCase } from "../../../../core/application/use-cases/run_iteration";
 
@@ -47,7 +47,8 @@ const USAGE = `usage: ${PROG} [-h] --cli {claude,codex} --runbook RUNBOOK --work
                          WORKSPACE [--workers WORKERS] [--model MODEL]
                          [--effort EFFORT] [--timeout TIMEOUT]
                          [--old-skill-dir OLD_SKILL_DIR]
-                         [--repo-root REPO_ROOT] [--stream]`;
+                         [--repo-root REPO_ROOT] [--stream]
+                         [--override-executor]`;
 
 /** Short, hand-written stand-in for argparse's auto-generated `-h`/`--help`
  * output. Not a byte-for-byte reproduction of argparse's usage-block
@@ -83,7 +84,10 @@ options:
   --stream              live observability: mirror each run's events into a
                         per-run run-<N>.live.jsonl (tail -f-able; removed on
                         success) and print one-line event summaries to stderr,
-                        labeled <eval>/<configuration>/run-<N>`;
+                        labeled <eval>/<configuration>/run-<N>
+  --override-executor   run the hermetic batch even though the runbook
+                        declares executor: subagent (results belong to the
+                        cli stratum)`;
 
 interface ParsedArgs {
   cli: string;
@@ -96,6 +100,7 @@ interface ParsedArgs {
   oldSkillDir: string | null;
   repoRoot: string | null;
   stream: boolean;
+  overrideExecutor: boolean;
 }
 
 const INT_PATTERN = /^\s*[+-]?\d+\s*$/;
@@ -121,6 +126,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
   let oldSkillDir: string | null = null;
   let repoRoot: string | null = null;
   let stream = false;
+  let overrideExecutor = false;
 
   let i = 0;
   while (i < argv.length) {
@@ -203,6 +209,13 @@ function parseCliArgs(argv: string[]): ParsedArgs {
         stream = true;
         i += 1;
         break;
+      case "--override-executor":
+        if (inlineValue !== null) {
+          throw new CliUsageError(`unrecognized arguments: ${token}`);
+        }
+        overrideExecutor = true;
+        i += 1;
+        break;
       default:
         throw new CliUsageError(`unrecognized arguments: ${token}`);
     }
@@ -227,6 +240,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     oldSkillDir,
     repoRoot,
     stream,
+    overrideExecutor,
   };
 }
 
@@ -274,6 +288,19 @@ export function createMain(deps: RunIterationUseCase): (argv: string[]) => Promi
         console.error(`ERROR: ${message}`);
       }
       return 2;
+    }
+
+    // Executor-carrier guard: this orchestrator IS the cli carrier, so a
+    // runbook declaring executor: subagent is refused whole -- BEFORE any
+    // workspace dir is created. --override-executor forces the batch.
+    try {
+      assertDeclaredCarrier(runbook["executor"], null, args.overrideExecutor);
+    } catch (err) {
+      if (err instanceof UsageError) {
+        console.error(`ERROR: ${err.message}`);
+        return 2;
+      }
+      throw err;
     }
 
     const repoRoot = args.repoRoot ? args.repoRoot : process.cwd();

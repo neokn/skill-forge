@@ -19,7 +19,8 @@ const USAGE = `usage: ${PROG} [-h] --cli {claude,codex} --runbook RUNBOOK --work
                        [--timeout TIMEOUT] [--workers WORKERS]
                        [--old-skill-dir OLD_SKILL_DIR] [--repo-root REPO_ROOT]
                        [--grader-model GRADER_MODEL]
-                       [--grader-effort GRADER_EFFORT] [--stream]`;
+                       [--grader-effort GRADER_EFFORT] [--stream]
+                       [--override-executor]`;
 
 const HELP_TEXT = `${USAGE}
 
@@ -51,7 +52,10 @@ options:
   --grader-effort GRADER_EFFORT
                         grader/reviewer reasoning-effort for both grade-result
                         calls
-  --stream              live observability passthrough to run-iteration`;
+  --stream              live observability passthrough to run-iteration
+  --override-executor   run the pipeline even though the runbook declares
+                        executor: subagent (this orchestrator is the cli
+                        carrier; results belong to the cli stratum)`;
 
 interface ParsedArgs {
   cli: string;
@@ -66,6 +70,7 @@ interface ParsedArgs {
   graderModel: string | null;
   graderEffort: string | null;
   stream: boolean;
+  overrideExecutor: boolean;
 }
 
 const INT_PATTERN = /^\s*[+-]?\d+\s*$/;
@@ -83,6 +88,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
   let graderModel: string | null = null;
   let graderEffort: string | null = null;
   let stream = false;
+  let overrideExecutor = false;
 
   let i = 0;
   while (i < argv.length) {
@@ -165,6 +171,13 @@ function parseCliArgs(argv: string[]): ParsedArgs {
         stream = true;
         i += 1;
         break;
+      case "--override-executor":
+        if (inlineValue !== null) {
+          throw new CliUsageError(`argument --override-executor: ignored explicit argument '${inlineValue}'`);
+        }
+        overrideExecutor = true;
+        i += 1;
+        break;
       default:
         throw new CliUsageError(`unrecognized arguments: ${token}`);
     }
@@ -191,6 +204,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     graderModel,
     graderEffort,
     stream,
+    overrideExecutor,
   };
 }
 
@@ -225,6 +239,7 @@ export function createMain(deps: RunRunbookDeps): (argv: string[]) => Promise<nu
       stream: args.stream,
       graderModel: args.graderModel,
       graderEffort: args.graderEffort,
+      overrideExecutor: args.overrideExecutor,
     };
     return runRunbook(deps, options);
   };

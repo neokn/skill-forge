@@ -38,7 +38,12 @@ export interface RunbookService {
    * Additionally validates the optional `matrix` field (Task M4 Requirement
    * 1) when present and non-null; a runbook that never declares `matrix`
    * (the common case) gets no new validation at all. Port of
-   * `load_runbook`. */
+   * `load_runbook`.
+   *
+   * Also validates `evals[]` when present and non-null (`validateEvals`) —
+   * the payload every consumer of this service goes on to run, so the guard
+   * belongs here rather than in any one command. An absent, null, or empty
+   * `evals` stays legal: that is the freshly scaffolded shape. */
   loadRunbook(path: string): Record<string, unknown>;
 }
 
@@ -98,6 +103,11 @@ export function createRunbookService(deps: RunbookServiceDeps): RunbookService {
       validateMatrix(matrix, path);
     }
 
+    const evals = parsed["evals"];
+    if (evals !== undefined && evals !== null) {
+      validateEvals(evals, `runbook ${path}`);
+    }
+
     return parsed;
   }
 
@@ -112,6 +122,89 @@ export function createRunbookService(deps: RunbookServiceDeps): RunbookService {
 const EXECUTOR_ALLOWED = new Set(["cli", "subagent"]);
 const MATRIX_ALLOWED_KEYS = new Set(["model", "effort", "cli"]);
 const MATRIX_ALLOWED_CLI = new Set(["claude", "codex"]);
+const EVAL_TYPE_ALLOWED = new Set(["behavioral", "pressure"]);
+const EVAL_PRIORITY_ALLOWED = new Set(["P0", "P1", "P2"]);
+
+/** schemas.md § eval-suite fields, enforced at load time for the `evals[]`
+ * payload of BOTH carriers — a runbook (via `loadRunbook`) and the portable
+ * `evals.json` (via `run-behavioral`'s `loadEvals`), which schemas.md
+ * declares to have an identical field contract. `source` is the already
+ * formatted subject of the message (`runbook <path>` / `eval set <path>`),
+ * so one validator serves both without inventing a second wording.
+ *
+ * Why this exists: `evals[]` is the one hand-authored section that had no
+ * load-time guard, so a wrong-typed field survived load and detonated
+ * somewhere unrelated — a string `id` reached the arg parser as
+ * `argument --eval-id: invalid int value`, an error naming the FLAG and
+ * pointing away from the runbook that caused it. Structural errors belong
+ * to the file that contains them, reported before any run starts.
+ *
+ * Required: `id` (unique integer), `eval_name`, `prompt`. Optional but
+ * checked when present: `type`, `priority`, `files`. Deliberately unchecked:
+ * `expected_output` and `expectations` (schemas.md allows the latter empty
+ * "while drafting", and grading — not loading — is what needs them), and
+ * unknown keys, since `EvalSpec` carries a deliberate index signature. */
+export function validateEvals(evals: unknown, source: string): void {
+  if (!Array.isArray(evals)) {
+    throw new Error(`${source}: evals must be a list (got ${pyTypeName(evals)})`);
+  }
+
+  const seenIds = new Map<number, number>();
+  evals.forEach((entry, idx) => {
+    const at = `${source}: evals[${idx}]`;
+    if (!isPlainObject(entry)) {
+      throw new Error(`${at} must be a mapping (got ${pyTypeName(entry)})`);
+    }
+
+    // Integer, not merely number-like: `--eval-id` selects a run by this
+    // value and only parses integers, so a float or a slug is unreachable
+    // by the very command the eval exists to feed.
+    const id = entry["id"];
+    if (typeof id !== "number" || !Number.isInteger(id)) {
+      throw new Error(`${at}.id must be an integer (got ${pyRepr(id ?? null)})`);
+    }
+    const priorIdx = seenIds.get(id);
+    if (priorIdx !== undefined) {
+      throw new Error(`${at}.id is a duplicate of evals[${priorIdx}].id (${pyRepr(id)}); ids must be unique`);
+    }
+    seenIds.set(id, idx);
+
+    // eval_name doubles as the run's workspace directory name, so an empty
+    // one would silently collapse two evals into one directory.
+    for (const field of ["eval_name", "prompt"] as const) {
+      const value = entry[field];
+      if (typeof value !== "string" || value.trim() === "") {
+        throw new Error(`${at}.${field} must be a non-empty string (got ${pyRepr(value ?? null)})`);
+      }
+    }
+
+    const type = entry["type"];
+    if (type !== undefined && type !== null && !EVAL_TYPE_ALLOWED.has(type as string)) {
+      throw new Error(
+        `${at}.type must be ${pyRepr([...EVAL_TYPE_ALLOWED])} (got ${pyRepr(type)})`,
+      );
+    }
+
+    const priority = entry["priority"];
+    if (priority !== undefined && priority !== null && !EVAL_PRIORITY_ALLOWED.has(priority as string)) {
+      throw new Error(
+        `${at}.priority must be ${pyRepr([...EVAL_PRIORITY_ALLOWED])} (got ${pyRepr(priority)})`,
+      );
+    }
+
+    const files = entry["files"];
+    if (files !== undefined && files !== null) {
+      if (!Array.isArray(files)) {
+        throw new Error(`${at}.files must be a list (got ${pyTypeName(files)})`);
+      }
+      files.forEach((file, fileIdx) => {
+        if (typeof file !== "string") {
+          throw new Error(`${at}.files[${fileIdx}] must be a string (got ${pyTypeName(file)})`);
+        }
+      });
+    }
+  });
+}
 
 /** Task M4 Requirement 1: `matrix`, when present (non-null), must be a
  * non-empty list of mappings; each mapping may only use the keys `model`,
