@@ -1,6 +1,6 @@
 # JSON Schemas and Workspace Layout
 
-The data contracts of the eval pipeline. Field names are load-bearing — the viewer and the aggregation script read them exactly. When generating any of these files manually, reference this document.
+The data contracts of the eval pipeline. Field names are load-bearing — the viewer and the aggregation script read them exactly. When generating any of these files manually, reference this document. Throughout: a `cli` field always carries the concrete platform — `"claude"` or `"codex"` — never the literal string `"cli"`, which is a valid value only of *carrier* fields (`executor`).
 
 These schemas are also the interface between create-skill and eval-skill: create-skill writes the runbook (run definition + eval suite); eval-skill consumes it and produces the rest.
 
@@ -34,9 +34,9 @@ Results live in `<skill-name>-workspace/`, a sibling of the skill directory — 
     ├── run-iteration-summary.json   # optional: run-iteration prints this summary to stdout; present only when the executing agent saves it here
     ├── feedback.json                # human review output (written by the viewer)
     ├── matrix.md                    # matrix runbooks only: matrix-report's cross-combo table
-    ├── report.html                  # render-report's self-contained runbook report
+    ├── report.html                  # self-contained runbook report (auto-rendered by grade-result review)
     ├── trigger_results.json         # run-eval --out: this iteration's Tier 1 results
-    ├── skills-as-run/               # non-matrix: as-run copy of every mounted skill (run-iteration; write-once)
+    ├── sandbox-base/                # non-matrix: one runnable sandbox base per configuration (run-iteration; write-once)
     │   └── <configuration>/<name>/  # keyed by configuration — old_skill/new_skill usually share a basename
     │       └── binaries.sha256      # sha256 of excluded platform binaries; present only if any were excluded
     ├── benchmark.json               # non-matrix: aggregated stats for this iteration
@@ -54,7 +54,7 @@ Results live in `<skill-name>-workspace/`, a sibling of the skill directory — 
     │           ├── timing.json
     │           ├── grading.json
     │           └── outputs/         # files the run produced, incl. metrics.json; strays land in outputs/_workdir/
-    └── <slug>/                      # matrix runbooks only: one dir per {model, effort, cli} combo — same shape as the non-matrix entries above (skills-as-run/, benchmark.json/md, review.json/md, harness-failures/, <eval-name>/...), scoped to this combo alone
+    └── <slug>/                      # matrix runbooks only: one dir per {model, effort, cli} combo — same shape as the non-matrix entries above (sandbox-base/, benchmark.json/md, review.json/md, harness-failures/, <eval-name>/...), scoped to this combo alone
 ```
 
 The `iteration-K@<slug>` sibling layout is retired; this revision reads only the nested `iteration-K/<slug>` layout described above — a matrix combo workspace is always a CHILD of its iteration dir, never a sibling of it.
@@ -63,11 +63,19 @@ Configuration names are meaningful: `with_skill` vs `without_skill` for new skil
 
 `input-hashes.sha256` is produced by `eval-skill freeze-inputs write` (SKILL.md § Tier 2 Run) covering the target skill directory and every fixture file, written once before the first run and re-verified with `eval-skill freeze-inputs check` after runs complete — a `MISMATCH`/`MISSING` line means an input changed mid-iteration and the iteration is compromised. The manifest format itself is unchanged and stays `shasum -c`-compatible: one `<sha256-hex>  <POSIX-relative-path>` line per file.
 
-`skills-as-run/` is the manifest's content complement: the manifest can prove a mounted skill drifted mid-iteration but cannot reconstruct the version that ran (the sandbox copy dies with the sandbox). `run-iteration` writes it mechanically into each iteration workspace before its first run — one `<configuration>/<skill-dir-name>/` copy per mounted skill, write-once (never overwritten by a later invocation into the same workspace), with `__pycache__`/`*.pyc` skipped to match the manifest's coverage. Baseline configurations (no mounted skill) leave no entry. Distinct from the workspace-root `skill-snapshot/`, which is the manually-created pre-edit baseline used by the improvement flow.
+`sandbox-base/` is both the as-run record and the thing that actually runs. `run-iteration` mints it into each iteration workspace before its first run — `<configuration>/<discovery-root>/skills/<skill-dir-name>/`, one base per configuration, write-once (never overwritten by a later invocation into the same workspace). Every run then copies its configuration's base into a fresh temp sandbox and layers that eval's declared `files[]` on top, so every run in an iteration starts from provably identical ground and nothing is assembled twice.
 
-Every packaged per-platform binary is excluded from the `skills-as-run/` copy itself — a snapshot is provenance, not megabytes of platform-specific machine code — and replaced by a `binaries.sha256` sidecar: one `<sha256-hex>  <POSIX-relative-path>` line per excluded binary, same `shasum -c`-compatible format as `input-hashes.sha256`. It is written only when the mounted skill actually shipped one or more platform binaries to exclude; a skill with none leaves no sidecar.
+Keyed by configuration, not just skill name, because `old_skill` and `new_skill` are two different directories that usually share a basename. Only the discovery root the running CLI reads is minted (`.claude` for claude, `.agents` for codex) — carrying both would double the copy and feed `copyBack`'s stray sweep an entire mounted skill for a root the run never touches.
 
-`fixture-exercises/` is the reserved snapshot dirname for fixture-exercise evidence (SKILL.md § Runbooks): a fixture-targeting run executes in a temp workspace outside the repo, and whatever is worth keeping is copied here, under the invoking runbook's iteration dir. Grading discovery (`grade-result run`'s recursive `run-*` walk) treats four path segments as records rather than gradeable runs and never descends results out of them: `harness-failures/`, `skills-as-run/`, `fixture-exercises/`, and `_workdir` (the `outputs/_workdir/` stray sweep, which can carry an agent-under-test's own nested eval workspace wholesale). A snapshot may therefore contain complete nested `iteration-*/.../run-M` trees without ever polluting the enclosing iteration's grading or aggregation.
+A baseline configuration mints its discovery root EMPTY, and its runs additionally pass `--safe-mode`. Either alone would do less than it appears: safe-mode stops the skill being *loaded* but not *read*, so an agent exploring its cwd could still open `SKILL.md`; an empty root alone leaves the harness responsible for having plugged every other leak. Together the control half is guaranteed on both sides.
+
+Distinct from the workspace-root `skill-snapshot/`, which is the manually-created pre-edit baseline used by the improvement flow.
+
+The current host's own per-platform binary is KEPT in the base; every other platform's is dropped. The base is the runtime, not provenance — a mounted skill whose § CLI resolution finds no binary is a skill that cannot run its own CLI inside the sandbox, and an eval measuring that is measuring the wrong thing. Off-platform binaries are dead weight there.
+
+Because the base carries real binaries it can be large. Whether it belongs in version control is the consuming repo's decision, not this skill's — decide it in your own `.gitignore`.
+
+`fixture-exercises/` is the reserved snapshot dirname for fixture-exercise evidence (SKILL.md § Runbooks): a fixture-targeting run executes in a temp workspace outside the repo, and whatever is worth keeping is copied here, under the invoking runbook's iteration dir. Grading discovery (`grade-result run`'s recursive `run-*` walk) treats five path segments as records rather than gradeable runs and never descends results out of them: `harness-failures/`, `sandbox-base/`, `skills-as-run/` (the pre-`sandbox-base` record, still skipped so older iterations stay readable), `fixture-exercises/`, and `_workdir` (the `outputs/_workdir/` stray sweep, which can carry an agent-under-test's own nested eval workspace wholesale). A snapshot may therefore contain complete nested `iteration-*/.../run-M` trees without ever polluting the enclosing iteration's grading or aggregation.
 
 ## runbook (YAML)
 
@@ -108,12 +116,18 @@ trigger_evals:
 - `target_skill`: repo-root-relative path to the canonical skill directory (`skills/<name>`, never a `.claude/skills/...` or `.agents/skills/...` mount path). A top-level `runbooks/<id>.yaml` never targets `runbooks/fixtures/...`: a fixture-targeting runbook is exercise material, saved as `runbooks/fixtures/<name>-runbook.yaml` and run under SKILL.md § Runbooks' fixture-exercise contract (temp workspace outside the repo; evidence persisted only as a `fixture-exercises/` snapshot inside a real iteration dir — `run-iteration`/`run-behavioral` refuse a repo-internal workspace for such a target, `run-eval` a repo-internal `--out`)
 - `tiers`: which pyramid tiers this run executes
 - `configurations`: the paired configuration names (same vocabulary as the workspace layout)
-- `executor`: must be the literal `"cli"`. It declares headless CLI execution for Tier 1 measurement, Tier 2/3 executors, grading, and review; concrete platform names are invalid here. At execution time the current agent explicitly binds its own platform on every script call: Codex passes `--cli=codex`, Claude Code passes `--cli=claude`. There is no auto-detection, default, or compatibility with concrete platform values in this field
-- `runs_per_configuration`: minimum repetitions per configuration per eval. Also `run-eval`'s (Tier 1) default for `--runs-per-query` when running via `--runbook` and `--runs-per-query` isn't given explicitly — one field dials repetitions for every tier the runbook declares, not just Tier 2/3. An explicit `--runs-per-query` always overrides it; without a runbook (`--eval-set` mode) or when the runbook omits this field, `--runs-per-query` falls back to its own standalone default of 3
+- `executor`: the Tier 2/3 carrier — `"cli"` or `"subagent"`, required, no default. `"cli"` means every run executes hermetically in its own sandbox; `"subagent"` means the with-skill arm fans out in-harness while the baseline arm stays hermetic (contracts: `execution-modes.md`). Concrete platform names (`"claude"`, `"codex"`) are invalid here and a mapping is invalid too — this field names a carrier, not a platform and not a per-phase policy. `loadRunbook` validates but never normalizes it, so a runbook round-tripped through it still matches its own YAML. Tier 1 measurement, grading, and review always run through the headless CLI regardless of this field; the concrete platform is bound at execution time by the explicit `--cli` flag (SKILL.md), never stored here. A scaffolded runbook ships `"subagent"`, which quality-standards.md § Execution-carrier rules bars from closing a gate — switch to `"cli"` for a gate-closing certification run, the same edit that raises `runs_per_configuration` to 3
+- `runs_per_configuration`: minimum repetitions per configuration per eval. Also `run-eval`'s (Tier 1) default for `--runs-per-query` when running via `--runbook` and `--runs-per-query` isn't given explicitly — one field dials repetitions for every tier the runbook declares, not just Tier 2/3. An explicit `--runs-per-query` always overrides it; without a runbook (`--eval-set` mode) or when the runbook omits this field, `--runs-per-query` falls back to its own standalone default of 3. `init-runbook` scaffolds this as `1` — the iteration-phase default, cheap enough to re-run after every edit — and any value under 3 stamps `low_n` on the affected summaries. Raise it to at least 3 before the run you gate on: quality-standards.md's small-N rules forbid comparing configurations below that, which is exactly what `gates.require_lift` does
 - `gates`: consumed by `grade-result review` — `min_pass_rate` (default 0.8, on the primary configuration's expectation pass rate) and `require_lift` (default true, primary strictly above baseline). A single-configuration benchmark (one config in `run_summary`, hence no `delta` block) resolves that sole configuration as the primary for gating; `require_lift` must then be explicitly `false`, since with no baseline the lift gate can never pass. The shipping bar in quality-standards.md still governs anything the gates don't encode
 - `result_root`: where workspaces live, default `result`
 - `lang`: optional report/judgment language tag (e.g. `zh-Hant-TW`). When set, `grade-result` adds a language instruction to its grader and reviewer prompts — grading.json's free text (evidence, limitations, eval_feedback, comparison notes) and review.json's assessment/suggestions come back in this language — and `render-report` stamps it as `report.html`'s `<html lang>` attribute. JSON field names, enum values, and each expectation's verbatim `text` stay exactly as written in the suite, and executor prompts are never affected — the language applies to judging and reporting, never to the behavior being measured. Absent = no instruction added anywhere
-- `matrix`: optional list of `{model, effort, cli}` combos for Tier 2/3 execution (`run-iteration`). This is the runbook's **only** declarative model/effort mechanism — there is no top-level `model` or `effort` field. A runbook without a `matrix` leaves both to the `run-iteration --model`/`--effort` flags, and with neither given runs on the CLI's own defaults; pin a model declaratively by writing a one-entry matrix. Tier 1 is unaffected either way — trigger measurement stays flag-driven (`run-eval --model`/`--effort`), never matrix-driven. A model id must be valid for the concrete `cli` it runs under, so a runbook intended for both platforms should scope its entries with `cli:` rather than assume one id works everywhere
+- `grader`: optional `{model, effort}`, both optional, a declarative default for the model/effort that grades/reviews an iteration (`grade-result run`/`review`'s grader and reviewer dispatch, both — one field for both roles, same as `matrix`'s per-combo `model`/`effort` is one entry for however many roles a combo covers). Each key resolves independently: an explicit `--model`/`--effort` on the invoking command (or `run-runbook`'s `--grader-model`/`--grader-effort`) overrides only that key, same precedence as `--min-pass-rate` overriding `gates.min_pass_rate` above — one key can come from the flag while the other still falls back to this field. A key left unset (or the whole field absent) means no corresponding flag reaches the grader CLI at all (its own default, byte-for-byte the pre-this-field behavior). Recorded provenance either way: `grading.json`'s `grader.model`/`grader.effort`, `review.json`'s `reviewer.model`/`reviewer.effort`. Distinct role from `matrix`'s per-combo `model`/`effort`: quality-standards E11 prefers the grader differ from the executor being judged (same-model grading carries a known leniency bias), so this is deliberately its own field rather than reusing a combo's
+  ```yaml
+  grader:
+    model: claude-sonnet-5
+    effort: high
+  ```
+- `matrix`: optional list of `{model, effort, cli}` combos for Tier 2/3 **execution** (`run-iteration`). This is the runbook's only declarative executor model/effort mechanism — there is no top-level executor `model` or `effort` field (`grader` above is a different role, not an exception to this). A runbook without a `matrix` leaves both to the `run-iteration --model`/`--effort` flags, and with neither given runs on the CLI's own defaults; pin a model declaratively by writing a one-entry matrix. Tier 1 is unaffected either way — trigger measurement stays flag-driven (`run-eval --model`/`--effort`), never matrix-driven. A model id must be valid for the concrete `cli` it runs under, so a runbook intended for both platforms should scope its entries with `cli:` rather than assume one id works everywhere
 
 ```yaml
 matrix:
@@ -259,7 +273,7 @@ Output of the grader agent (`agents/grader.md`), one per run directory. The `exp
 
 `eval_feedback` is the grader's meta-critique of the eval set itself — present only when it identifies assertions a clearly-wrong output would also pass, or important outcomes no assertion covers.
 
-**`grader`** (optional provenance, written by `grade-result`): `{"cli": "claude"|"codex", "model": "<id or null>", "duration_ms": <int>}` — which concrete headless CLI and model graded this run. The value is always concrete; `"cli"` is not a valid value for this artifact field. No script keys off it; it exists so a stricter or drifted judge is distinguishable from a target regression when reading old workspaces (same motivation as `history.json`'s `grader_model`).
+**`grader`** (optional provenance, written by `grade-result`): `{"cli": "claude"|"codex", "model": "<id or null>", "effort": "<value or null>", "duration_ms": <int>}` — which concrete headless CLI, model, and effort graded this run (resolved per the runbook's `grader` field and any explicit `--model`/`--effort` override — schemas.md § runbook). No script keys off it; it exists so a stricter or drifted judge is distinguishable from a target regression when reading old workspaces (same motivation as `history.json`'s `grader_model`).
 
 **`status`**: `"complete"` (default when absent — legacy grading.json files without the field are treated as complete) or `"inconclusive"`. Use `"inconclusive"` when the HARNESS failed — missing transcript, missing outputs, a crashed executor — not when the target genuinely did poorly. Do not disguise an infrastructure error as a target failure by grading it all-fail: mark it inconclusive instead. `aggregate-benchmark` excludes only runs with an explicit non-complete status; a missing field is never treated as an exclusion (every pre-existing grading.json predates this field). Inconclusive runs are excluded from pass rates and from the primary/baseline delta, and reported as a loud warning rather than silently dropped. `limitations[]` is an optional array of short strings recording what made the run inconclusive or partially gradable (e.g. `"transcript.md missing — grader worked from outputs only"`) — free text, no fixed shape, read by humans reviewing the run.
 
@@ -267,7 +281,7 @@ Output of the grader agent (`agents/grader.md`), one per run directory. The `exp
 
 ## metrics.json
 
-Written into `<run-dir>/outputs/metrics.json`. On the CLI-driven Tier 2/3 hermetic path this is mechanical, never hand-authored: `run-behavioral`'s `derive_metrics()` computes it from the run's raw event stream after the process exits. Claude: `tool_calls`/`total_steps`/`errors_encountered`/`output_chars` come from the `assistant`/`user`/`result` stream-json events (tool_use blocks; `is_error` tool_result blocks; the last `result` event's text). Codex: the same fields come from `item.completed` events — each non-prose item type counts as a tool call (`agent_message`/`reasoning`/`plan_update`/`todo_list` excluded), a nonzero `command_execution` exit code counts as an error, and the last `agent_message` supplies `output_chars`. `files_created` and `transcript_chars` are computed afterward from the `outputs/` listing and the rendered `transcript.md`, for both CLIs alike. On the subagent-fallback path (no CLI, no event stream to derive from) the subagent still writes it by hand, using the same field contract.
+Written into `<run-dir>/outputs/metrics.json`. On the CLI-driven Tier 2/3 hermetic path this is mechanical, never hand-authored: `run-behavioral`'s `derive_metrics()` computes it from the run's raw event stream after the process exits. Claude: `tool_calls`/`total_steps`/`errors_encountered`/`output_chars` come from the `assistant`/`user`/`result` stream-json events (tool_use blocks; `is_error` tool_result blocks; the last `result` event's text). Codex: the same fields come from `item.completed` events — each non-prose item type counts as a tool call (`agent_message`/`reasoning`/`plan_update`/`todo_list` excluded), a nonzero `command_execution` exit code counts as an error, and the last `agent_message` supplies `output_chars`. `files_created` and `transcript_chars` are computed afterward from the `outputs/` listing and the rendered `transcript.md`, for both CLIs alike. Wherever a subagent executes the run instead (`executor: subagent`, or a no-CLI fallback) there is no event stream to derive from, so the subagent writes it by hand using the same field contract — at `<run-dir>/outputs/metrics.json`, never the run-dir root, where it would be silently ignored.
 
 ```json
 {
@@ -283,9 +297,9 @@ Written into `<run-dir>/outputs/metrics.json`. On the CLI-driven Tier 2/3 hermet
 
 ## timing.json
 
-Per-run wall clock, token, and cost data, at `<run-dir>/timing.json`. Tier 2/3 hermetic runs (`run-behavioral`) write it mechanically from the driver's event stream (`executors.<cli>.extract_usage()` plus this run's wall-clock duration and provenance) — only the subagent-fallback path still requires hand-capture.
+Per-run wall clock, token, and cost data, at `<run-dir>/timing.json`. Tier 2/3 hermetic runs (`run-behavioral`) write it mechanically from the driver's event stream (`executors.<cli>.extract_usage()` plus this run's wall-clock duration and provenance) — subagent-executed runs (`executor: subagent`, or a no-CLI fallback) require hand-capture instead.
 
-**How to capture (subagent fallback only):** when a subagent task completes, its task notification includes `total_tokens` and `duration_ms`. Save them IMMEDIATELY — they are not persisted anywhere else and cannot be recovered later. Process each notification as it arrives.
+**How to capture (subagent-executed runs):** when a subagent task completes, its task notification includes `total_tokens` and `duration_ms`. Save them IMMEDIATELY — they are not persisted anywhere else and cannot be recovered later. Process each notification as it arrives.
 
 ```json
 {
@@ -415,9 +429,9 @@ Produced by `aggregate-benchmark` at `iteration-N/benchmark.json`.
 
 **`metadata.analyzer_model`**: the model that ran the grader/comparator/analyzer subagents for this iteration — fill it with a real value, not a placeholder. Recorded separately from `executor_model` so a stricter or drifted judge is distinguishable from an actual skill regression; all judging roles share one model within an iteration, so one field suffices; prefer a judging model different from executor_model and disclose when they match (quality-standards E11).
 
-**`metadata.executor_effort`**: the reasoning-effort value passed to the executor CLI for this iteration (`null` when not set — the common case outside a matrix run), recorded next to `executor_model`. Together with `metadata.cli` it forms the `(cli, model, effort)` triple `history.json` uses as its regression-stratum key (see history.json below). `matrix-report`'s per-combo table reads only `executor_model`/`executor_effort` from each combo's `benchmark.json` — not `cli`: a single runbook execution binds one CLI for every combo it runs, already recorded once per combo in `benchmark.json`'s `metadata.cli`, so the cross-combo table has no `cli` column.
+**`metadata.executor_effort`**: the reasoning-effort value passed to the executor CLI for this iteration (`null` when not set — the common case outside a matrix run), recorded next to `executor_model`. Together with `metadata.cli` and the runbook's `executor` it forms the `(cli, model, effort, executor)` quadruple `history.json` uses as its regression-stratum key (see history.json below). `matrix-report`'s per-combo table reads only `executor_model`/`executor_effort` from each combo's `benchmark.json` — not `cli`: a single runbook execution binds one CLI for every combo it runs, already recorded once per combo in `benchmark.json`'s `metadata.cli`, so the cross-combo table has no `cli` column.
 
-**`metadata.cli`**: required concrete platform provenance, `"claude"` or `"codex"`, copied from the explicit `--cli` argument used for the iteration. It is never the literal `"cli"`. All configurations within an iteration must use this same value.
+**`metadata.cli`**: required concrete platform provenance, `"claude"` or `"codex"`, copied from the explicit `--cli` argument used for the iteration. All configurations within an iteration must use this same value.
 
 **CLI identity, not model naming, defines the platform stratum.** Deltas, pass rates, and trigger rates are only ever compared when their concrete `cli` values match — a with-skill-on-Codex vs baseline-on-Claude comparison measures the platforms, not the skill. Cross-platform evidence lives as separate iterations/entries, each internally paired. Model ids remain CLI-specific, but their spelling is not used to infer the platform.
 
@@ -477,8 +491,8 @@ Output of blind A/B comparison, at `<grading-dir>/comparison-N.json`. The compar
 - `judgments[].order`: `"AB"` (as given) or `"BA"` (labels swapped; the caller un-swaps verdicts before recording)
 - `judgments[].verdict`: the un-swapped verdict (what it means for A/B as defined in `identity_map`) — this is what `final_verdict` aggregates
 - `judgments[].verdict_as_seen`: the raw verdict the comparator returned for that invocation, before un-swapping — kept alongside `verdict` so the un-swap arithmetic itself is auditable (for the `"BA"` judgment, `verdict_as_seen` is `A` exactly when `verdict` is `B`, and vice versa)
-- `verdict` values: `"A"`, `"B"`, or `"tie"` — categorical, with rationale. Ties are a legitimate outcome; no numeric scores
-- `final_verdict`: the agreement of the two judgments; `"inconsistent"` when they disagree — treated as no-evidence, like a tie
+- `verdict` values: `"A"`, `"B"`, `"tie"`, or `"inconclusive"` (the ordering broke the comparison protocol itself — inaccessible output, compromised blindness; `agents/comparator.md` § Inconclusive Verdicts) — categorical, with rationale. Ties are a legitimate outcome; no numeric scores
+- `final_verdict`: the agreement of the two judgments; `"inconsistent"` when they disagree, `"inconclusive"` when either ordering was — both get no-evidence handling, but they are distinct facts and `notes` records which applied (SKILL.md § Blind A/B)
 
 ## analysis.json
 
@@ -564,6 +578,7 @@ The regression ledger, at workspace root. Every completed iteration and every re
       "cli": "claude",
       "model": "claude-sonnet-5",
       "effort": null,
+      "executor": "cli",
       "grader_model": "claude-sonnet-5",
       "timestamp": "2026-01-15T10:30:00Z",
       "expectation_pass_rate": 0.65,
@@ -578,6 +593,7 @@ The regression ledger, at workspace root. Every completed iteration and every re
       "cli": "claude",
       "model": "claude-sonnet-5",
       "effort": "high",
+      "executor": "subagent",
       "grader_model": "claude-sonnet-5",
       "timestamp": "2026-01-16T09:00:00Z",
       "expectation_pass_rate": 0.85,
@@ -592,6 +608,7 @@ The regression ledger, at workspace root. Every completed iteration and every re
       "cli": "claude",
       "model": "claude-fable-5",
       "effort": "high",
+      "executor": "cli",
       "grader_model": "claude-fable-5",
       "timestamp": "2026-06-01T12:00:00Z",
       "expectation_pass_rate": 0.90,
@@ -607,13 +624,14 @@ The regression ledger, at workspace root. Every completed iteration and every re
 **Fields:**
 - `schema_version`: must be `2`. This revision does not accept v1 history ledgers and provides no migration or compatibility path; reconcile old data into the v2 shape before using it for regression decisions
 - `kind`: `"baseline"` | `"improvement"` | `"regression-check"`
-- `cli`: required concrete platform, `"claude"` or `"codex"`, copied from the explicit `--cli` argument. Together with `model` and `effort` it forms the regression-stratum key: `held`/`regressed` verdicts are computed only against a last-known-good entry with the SAME `(cli, model, effort)` triple; that triple's first entry is a new baseline, not a comparison across platform, model, or effort. The literal `"cli"` is invalid in history artifacts
+- `cli`: required concrete platform, `"claude"` or `"codex"`, copied from the explicit `--cli` argument. Together with `model`, `effort`, and `executor` it forms the regression-stratum key: `held`/`regressed` verdicts are computed only against a last-known-good entry with the SAME `(cli, model, effort, executor)` quadruple; that quadruple's first entry is a new baseline, not a comparison across platform, model, effort, or carrier
 - `model`: executor model — regression entries across model versions within the same `cli`/`effort` reveal drift, including the retirement signal (baseline now passes → the skill may no longer be needed). Never infer CLI identity from the model id
-- `effort`: optional reasoning-effort value passed to the executor CLI for this entry; `null` when not set (the common case outside a matrix runbook, or on a CLI/model that ignores effort). Part of the `(cli, model, effort)` regression-stratum key — two entries with the same `cli`/`model` but different `effort` are different strata, held/regressed independently rather than averaged together
+- `effort`: optional reasoning-effort value passed to the executor CLI for this entry; `null` when not set (the common case outside a matrix runbook, or on a CLI/model that ignores effort). Part of the regression-stratum key — two entries with the same `cli`/`model` but different `effort` are different strata, held/regressed independently rather than averaged together
+- `executor`: required carrier, `"cli"` or `"subagent"`, copied from the runbook's `executor` field as executed. The fourth component of the regression-stratum key: a `subagent` entry and a `cli` entry measure different things (the subagent lift is an upper bound — quality-standards.md § Execution-carrier rules), so the two never form each other's baseline
 - `grader_model`: the model that ran the grader/comparator/analyzer subagents for this entry. Recorded next to `model` so a stricter or drifted judge is distinguishable from an actual skill regression — a `"regressed"` result where `grader_model` changed but `model` didn't is a grading-drift signal, not necessarily a skill problem
 - `grading_result`: `"baseline"`, `"won"`, `"lost"`, `"tie"`, `"inconclusive"`, or `"held"` / `"regressed"` for regression checks vs the last-known-good entry. `"inconclusive"` records that the run(s) behind this entry hit `grading.json` `status: "inconclusive"` (harness failure, not a target result) — inconclusive entries are excluded from pass-rate and delta comparisons against neighboring entries, and reported as a caveat rather than silently folded into "lost"
 - `n_inconclusive`: optional, mirrors `benchmark.json`'s `metadata.n_inconclusive` — the count of underlying runs excluded for this iteration because their `grading.json` status was not `"complete"`. Lets an entry with `grading_result` other than `"inconclusive"` still record that some of its runs were harness failures excluded from the pass rate above, rather than silently folding that provenance into the aggregate number. Absent or `0` when nothing was excluded
-- Write an entry after EVERY completed iteration or regression run — an unwritten history is why regressions go unnoticed
+- Write an entry after EVERY completed iteration or regression run (SKILL.md § Regression mode)
 
 ## feedback.json
 
@@ -669,9 +687,9 @@ Output of `grade-result review`, at `iteration-N/review.json` (with a human-read
 - `verdict`: `"pass"` | `"fail"` | `"inconclusive"` — mechanical, from `gates[]`; `inconclusive` when the benchmark lacks a usable primary configuration. The model never decides this
 - `gates[]`: one entry per checked gate with the observed value (and raw counts where available — small-N honesty applies here too)
 - `suggestions[]`: improvement HYPOTHESES with `scope` ∈ skill | eval-suite | harness — same layer vocabulary as `analysis.json`'s `improvement_suggestions[].scope`; validate in a new frozen iteration, never by re-reading the same runs
-- `reviewer`: provenance of the headless CLI process; `cli` is the concrete `"claude"` or `"codex"` value passed to the review command, never the literal `"cli"`; `error` non-null means the reviewer failed (verdict still stands, suggestions absent)
+- `reviewer`: provenance of the headless CLI process; `cli` is the concrete value passed to the review command; `model`/`effort` resolve the same way as `grading.json`'s `grader` fields above; `error` non-null means the reviewer failed (verdict still stands, suggestions absent)
 
-`render-report` consumes `benchmark.json`, this file, per-run `timing.json`/`grading.json`, `trigger_results.json`, and the runbook itself to produce the runbook's `report.html` (Workspace layout, above).
+`render-report` consumes `benchmark.json`, this file, per-run `timing.json`/`grading.json`, `trigger_results.json`, and the runbook itself to produce the runbook's `report.html` (Workspace layout, above). `grade-result review` invokes it automatically after writing this file (`--no-render` opts out), so review.json and report.html normally appear together.
 
 ## trigger_results.json
 
@@ -702,4 +720,4 @@ Written by `run-eval --out PATH` (Tier 1), at `<result_root>/<runbook>/iteration
 
 **Fields:**
 - `invocation`: file-only wrapper added on top of the unchanged stdout object — never present in `run-eval`'s stdout. `cli`/`model`/`effort` are the concrete platform/model/effort this Tier 1 run used; `model` and `effort` are `null` when the corresponding flag wasn't passed. `invocation.cli`/`invocation.effort` duplicate the stdout's own top-level `cli`/`effort` fields (below) into one self-contained provenance block; `invocation.model` is new information the stdout never carries at all
-- `skill_name` / `description` / `cli` / `results[]` / `summary` / `effort` / `runbook`: the unchanged `run-eval` stdout report — `cli` is the concrete `"claude"`/`"codex"` platform, never the literal `"cli"`; `results[]` holds one entry per trigger query (`query`, `should_trigger`, `trigger_rate`, `triggers`, `runs`, `errors`, `pass`), with `trigger_rate`/`pass` staying `null` when every run of that query errored (that query counts toward `summary.inconclusive`, not `passed`/`failed`); `summary` totals `total`/`passed`/`failed`/`inconclusive` across all queries; `runbook` is present only when `run-eval` ran in `--runbook` mode (literally absent, not `null`, in `--eval-set` mode) — which is how the runbook choreography always invokes it
+- `skill_name` / `description` / `cli` / `results[]` / `summary` / `effort` / `runbook`: the unchanged `run-eval` stdout report — `results[]` holds one entry per trigger query (`query`, `should_trigger`, `trigger_rate`, `triggers`, `runs`, `errors`, `pass`), with `trigger_rate`/`pass` staying `null` when every run of that query errored (that query counts toward `summary.inconclusive`, not `passed`/`failed`); `summary` totals `total`/`passed`/`failed`/`inconclusive` across all queries; `runbook` is present only when `run-eval` ran in `--runbook` mode (literally absent, not `null`, in `--eval-set` mode) — which is how the runbook choreography always invokes it

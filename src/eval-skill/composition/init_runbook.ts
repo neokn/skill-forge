@@ -76,12 +76,39 @@ runbook: ${id}
 target_skill: skills/${skillName}
 tiers: ${tiersLiteral}
 configurations: [with_skill, without_skill]
-executor: cli
-runs_per_configuration: 3
+executor: subagent
+# Iteration default, and the twin of runs_per_configuration below: the
+# subagent carrier runs evals in-harness (fast, no per-run sandbox) instead
+# of spawning a hermetic headless CLI per run. What it buys is turn speed;
+# what it costs is isolation -- a subagent inherits this session's skill
+# registry, so the with_skill arm carries harness advantages the baseline
+# arm does not, and the measured lift is an upper bound rather than a clean
+# delta. quality-standards.md bars it from closing a gate for exactly that
+# reason. Switch to 'cli' before the ship gate.
+runs_per_configuration: 1
+# Iteration default. One run per configuration is a cheap "is this moving in
+# the right direction" signal, and the reports stay honest about it: anything
+# under 3 is stamped low_n in benchmark.json and warned about in the summary.
+# Raise to 3 before the ship gate -- quality-standards.md's small-N rules
+# require 3 runs per configuration before configurations are COMPARED, so the
+# require_lift gate below carries no statistical force while this is 1.
 gates:
   min_pass_rate: 0.8
   require_lift: true
 result_root: result
+
+# Tier 2/3 model x effort combos -- the runbook's ONLY declarative model/effort
+# mechanism. Deliberately left commented out: with no matrix, runs take
+# run-iteration's --model/--effort (or the CLI's own defaults), so an iteration
+# measures whatever model you are authoring on. Uncomment to pin a fixed
+# regression stratum once the skill is stable -- but note a matrix and a
+# --model/--effort flag together is a usage error, so pinning here trades away
+# the runtime override. Either way the real model/effort of every run is
+# recorded in benchmark.json's metadata.executor_model / executor_effort.
+# matrix:
+#   - cli: claude
+#     model: <model-id valid for that cli>
+#     effort: <effort>
 
 trigger_evals:
   - query: "TODO: a realistic user request that SHOULD trigger this skill"

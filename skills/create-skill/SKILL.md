@@ -5,7 +5,7 @@ description: This skill should be used when the user wants to create a new agent
 
 # Create Skill
 
-Create skills the way disciplined engineers create code: evidence first, minimal content, evaluation as the shipping gate.
+Create skills the way disciplined engineers create code: evidence first, minimal content, a flipped baseline as the shipping gate.
 
 **Creating a skill IS test-driven development applied to process documentation.** Write the eval, watch the baseline agent fail (RED), write the minimal skill that flips it (GREEN), close the loopholes evaluation exposes (REFACTOR). If you didn't watch an agent fail without the skill, you don't know that the skill teaches anything.
 
@@ -22,6 +22,7 @@ There is no launcher script — resolving the CLI is your job, once, before the 
 ```text
 1. bin/ holds this platform's compiled binary?  ->  use that path
      macOS:    bin/create-skill-darwin-arm64
+     Linux:    bin/create-skill-linux-x64
      Windows:  bin/create-skill-windows-x64.exe
 2. no binary for this platform:  the CLI is unavailable -- report that
      and stop; never improvise a substitute
@@ -53,11 +54,11 @@ flowchart LR
     B --> C{RED: baseline\nfails?}
     C -- passes --> X[Stop: skill unneeded\nor eval broken]
     C -- fails --> D[Scaffold + write\nminimal skill]
-    D --> E[GREEN: run eval-skill]
-    E --> F{Ship bar met?}
+    D --> E[GREEN: subagent\nspot-check]
+    E --> F{RED failures\nflipped?}
     F -- no --> G[REFACTOR:\nimprove skill]
     G --> E
-    F -- yes --> H[Ship: package,\none skill at a time]
+    F -- yes --> H[Ship + hand off\nformal validation]
 ```
 
 ### 1. Capture intent
@@ -81,7 +82,7 @@ Collect 3+ concrete example requests — realistic, specific, the kind of thing 
 
 ### 3. RED: run the baseline
 
-Before writing any skill content, run the eval prompts against the baseline configuration via eval-skill's Tier 2 harness — no skill for a new skill; a snapshot of the current version when improving an existing one.
+Before writing any skill content, run the eval prompts against the baseline configuration via eval-skill's Tier 2 harness — `run-behavioral --configuration without_skill`, one hermetic run per eval: fresh sandbox, empty discovery root, `--safe-mode`, so the baseline is provably skill-free in a way no in-session subagent can be. No skill for a new skill; a snapshot of the current version when improving an existing one. This is the authoring flow's one deliberate headless-CLI expense, and it is paid once per eval, not once per iteration — the loop that follows never re-runs a baseline it already has.
 
 - Document failures and rationalizations **verbatim**. These are the specification: the skill's job is to fix exactly these.
 - For discipline skills, the baseline runs are pressure scenarios (eval-skill Tier 3) — the captured rationalizations become the skill's rationalization table.
@@ -106,43 +107,50 @@ Write SKILL.md addressing the specific baseline failures documented in RED — n
 
 Match the guidance form to the observed failure type (writing-guide.md § Match the form to the failure) — the baseline evidence tells you whether you need a recipe, a required slot, a conditional, or a prohibition with counters.
 
-### 6. Evaluate: invoke eval-skill
+### 6. Spot-check: did the skill flip the RED failures?
 
-Run the tiers that match what was built: Tier 0 + Tier 1 always; Tier 2 for the behavioral gate (same-turn paired runs against the SAME baseline as RED); Tier 3 for discipline skills. Generate the human review viewer before self-assessing, and capture timing data as run notifications arrive — the choreography lives in eval-skill; follow it, don't reimplement it.
+Run Tier 0 (`eval-skill validate-skill` — local, seconds). Then re-run the eval prompts as fresh subagents with the skill now mounted — all fanned out in one turn, each given the eval's `prompt` and nothing else (blinding is a discipline here: never the runbook, expectations, or a sibling's output). Judge each output against the runbook's `expectations` and the verbatim RED record: GREEN is every documented baseline failure flipped. A run that fails because the skill never triggered is evidence too — of a description problem (step 8), not a content problem. For discipline skills, spot-check the pressure prompts the same way and capture new rationalizations verbatim.
+
+**This loop is deliberately informal, and that is its speed.** No paired runs, no run dirs, no grading processes, no report — subagent-fast, zero headless-CLI spawns, and honest about being an unmeasured upper bound (the author judges; the subagents share this session's environment). It answers the only authoring-time question — does the draft fix what RED documented? — and nothing else. Formal measurement (Tier 1 trigger rates, paired hermetic runs, headless grading, `report.html`) is one runbook execution away whenever wanted — trigger measurement on request in step 8, everything else through step 9's hand-off — and never runs per-iteration.
 
 ### 7. REFACTOR: improve from evidence
 
-Improve based on eval results and human feedback, then re-run step 6 into a new iteration:
+Improve based on spot-check results and human feedback, then re-run step 6:
 
 - **Generalize from feedback; don't overfit.** The skill will run against thousands of prompts, not the 3 test cases. Instead of fiddly case-specific patches or ever-more-constrictive MUSTs, try a different metaphor, a stronger leading word (writing-guide.md § Leading words), or a different working pattern — cheap to test, occasionally great.
-- **Keep it lean.** Read the transcripts, not just outputs: cut instructions that send the model on unproductive detours. Content must earn its tokens.
+- **Keep it lean.** Read the run outputs, not just your pass/fail judgment: cut instructions that send the model on unproductive detours. Content must earn its tokens.
 - **Bundle repeated work.** Test runs independently writing the same helper script = that script belongs in `scripts/`.
-- **For discipline skills:** consume the rationalization-capture artifact from Tier 3. Every captured excuse gets the four-part fix — explicit negation, rationalization-table row, red-flag entry, description symptom (writing-guide.md § Bulletproofing). When an agent read the skill and still violated, use eval-skill's meta-testing protocol to classify the fix as principle, wording, or organization.
+- **An eval added or rewritten mid-loop gets its hermetic baseline run the moment it lands** — step 3's discipline is per-eval, not per-project; an eval with no failing baseline proves nothing when it passes.
+- **For discipline skills:** consume the rationalizations captured by the pressure spot-checks (or by Tier 3, once a formal run exists). Every captured excuse gets the four-part fix — explicit negation, rationalization-table row, red-flag entry, description symptom (writing-guide.md § Bulletproofing). When an agent read the skill and still violated, use eval-skill's meta-testing protocol to classify the fix as principle, wording, or organization.
 - When an agent fails an eval, fix the skill — never weaken the eval.
 
 Stop iterating when: the user is satisfied, all review feedback comes back empty, or two consecutive iterations show no meaningful movement (report raw counts, not vibes).
 
 ### 8. Optimize the description (optional but recommended)
 
-After content stabilizes, run eval-skill's Tier 1 trigger measurement; if triggering is weak, use its description-optimization loop (`run-loop` — train/test split, held-out selection). Curate the query set with the user first. Never hand-inflate the description with pushy phrasing instead — measured precision/recall or nothing.
+After content stabilizes, run eval-skill's Tier 1 trigger measurement; if triggering is weak, use its description-optimization loop (`run-loop` — train/test split, held-out selection). This is a headless-CLI sweep — the first spawn cost since RED — so run it when the description is worth measuring, with the user's go-ahead. Curate the query set with the user first. Never hand-inflate the description with pushy phrasing instead — measured precision/recall or nothing.
 
-### 9. Ship gate
+### 9. Ship
 
-Ship when eval-skill's shipping bar passes (quality-standards.md § Shipping bar: Tier 0 zero FAILs; trigger rates; lift strictly better than baseline; pressure scenarios held). Then:
+Ship on authoring evidence, labeled as exactly that: Tier 0 zero FAILs, the RED baseline documented, every documented failure flipped in step 6's spot-check, pressure prompts held (discipline skills). That evidence is spot-checked, not measured — report it with raw counts and never present it as a passed gate or a benchmark.
+
+**Formal validation is the user's move, not this loop's tail.** The runbook from step 2 makes it one ask away — "run the runbook" hands the full pipeline (paired hermetic runs, headless grading, trigger measurement, `report.html`) to eval-skill's choreography, which dispatches a fresh subagent to execute it end-to-end. On scaffold dials (`executor: subagent`, `runs_per_configuration: 1`) that first measured run stays cheap and directional; when the user wants gate-closing numbers (a publish-grade "proven better", a regression gate, a repo's gating suite), tighten both dials in one edit — `executor: cli`, `runs_per_configuration` ≥ 3 — and only that run may close a gate (why the loose dials can't: quality-standards.md § Shipping bar and § Execution-carrier rules). State this hand-off when shipping; run nothing unasked.
+
+Once the bar is met:
 
 ```bash
 create-skill package-skill <path-to-skill>   # produces a .skill file, when packaging is wanted
 ```
 
-Pass `--platform <darwin-arm64|windows-x64>|all` to compile and inject a standalone binary for that platform into the `.skill` instead of raw TypeScript source (writes `<skill-name>-<platform>.skill`); `--entry` overrides the default CLI entry point for a skill living outside this repo's own `src/` layout.
+Pass `--platform <darwin-arm64|linux-x64|windows-x64>|all` to compile and inject a standalone binary for that platform into the `.skill` instead of raw TypeScript source (writes `<skill-name>-<platform>.skill`); `--entry` overrides the default CLI entry point for a skill living outside this repo's own `src/` layout.
 
 The runbook (`runbooks/<skill-name>.yaml`) stays in the repo alongside the skill — it is the regression suite future edits re-run.
 
 Shipping hands back, it doesn't push forward: never publish, install globally, or delete source material (pre-consolidation skills, extracted conversation notes) unless the user asks; commit with the user's go-ahead, not by default.
 
-**Sharing with Codex:** generate the `agents/openai.yaml` UI-metadata sidecar with `create-skill generate-openai-yaml <skill-dir> --interface ...` (field rules: `references/openai-yaml.md`). The sidecar ships inside the skill; the body stays platform-neutral (skill-anatomy.md § Frontmatter policy; portable-core rules: `references/platform-compatibility.md`). For a repo-scoped `both` profile, re-run `create-skill validate-mounts` after shipping so both discovery roots provably resolve to the same canonical source.
+**Sharing with Codex:** generate the `agents/openai.yaml` UI-metadata sidecar with `create-skill generate-openai-yaml <skill-dir> --interface ...` (field rules: `references/openai-yaml.md`). The sidecar ships inside the skill; the body stays platform-neutral (policy: `references/openai-yaml.md`; portable-core rules: `references/platform-compatibility.md`). For a repo-scoped `both` profile, re-run `create-skill validate-mounts` after shipping so both discovery roots provably resolve to the same canonical source.
 
-**One skill at a time.** Complete this entire workflow — through the ship gate — before starting the next skill. Batching skills means shipping untested skills.
+**One skill at a time.** Complete this entire workflow — through step 9's ship — before starting the next skill. Batching skills means shipping untested skills.
 
 ## Revising or consolidating existing skills
 
@@ -161,6 +169,7 @@ The same workflow applies — the deltas are in what counts as RED's baseline an
 | "Evaluation is overkill for this" | Untested skills fail in production, where debugging costs 10× the eval. |
 | "I'll evaluate if problems emerge" | Problems = agents silently doing the wrong thing. Nobody files a bug. |
 | "The baseline obviously fails" | Then demonstrating it costs one run. Skipping it costs the evidence for every later decision. |
+| "Formal eval is deferred anyway, so skip the baseline too" | The hand-off defers *measurement*, not *evidence of need*. RED is the specification — a few hermetic runs, paid once. Content written without a failing baseline is speculation. |
 | "No time to test" | The eval corpus already exists — it's the examples from step 2. Running it is the cheap part. |
 
 ## Checklist
@@ -176,15 +185,17 @@ The same workflow applies — the deltas are in what counts as RED's baseline an
 - [ ] Description: third person, capability + triggers, no workflow summary, no pushiness
 - [ ] Body: imperative, explains why, one excellent example, within budgets, no leftover TODO placeholders
 - [ ] Guidance form matches the baseline failure type
-- [ ] eval-skill run: Tier 0 + 1 pass; Tier 2 shows lift over the same baseline; Tier 3 held (discipline skills)
+- [ ] Tier 0 zero FAILs; spot-check run: every documented RED failure flipped; pressure prompts held (discipline skills)
 
 **REFACTOR**
 - [ ] Human review feedback consumed; improvements generalize rather than overfit
 - [ ] New rationalizations countered (four-part fix); re-run until no new ones appear
-- [ ] Transcripts read; dead-weight instructions removed; repeated helper work bundled
+- [ ] Evals added or rewritten mid-loop received their hermetic baseline run
+- [ ] Run outputs read; dead-weight instructions removed; repeated helper work bundled
 
 **Ship**
-- [ ] Shipping bar met (raw counts reported); description trigger-tested
+- [ ] Authoring evidence reported as spot-checked, with raw counts and no gate language; formal-validation hand-off stated (how to run the runbook, when to tighten the dials); trigger measurement run or explicitly deferred
+- [ ] If the user asked for gate-closing evidence: certification run executed with `executor: cli` and `runs_per_configuration` ≥ 3 — subagent or n=1 numbers never presented as a closed gate
 - [ ] the runbook is committed in the repo's `runbooks/`; skill packaged if wanted; committed with the user's go-ahead
 - [ ] THIS skill fully shipped before the next one starts
 

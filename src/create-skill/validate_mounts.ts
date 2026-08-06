@@ -14,6 +14,12 @@ import { isAbsolute, join, relative, resolve as resolvePath, sep } from "node:pa
 
 export const DISCOVERY_ROOTS = [".agents/skills", ".claude/skills"];
 
+/** A leaked Tier 1 trigger injection's directory name: the candidate skill's
+ * own name plus `-skill-<8 lowercase hex>` (the uuid needle the event scan
+ * matched on). Anchored and hex-exact on purpose -- a looser pattern would
+ * flag a real skill whose name merely ends in `-skill`. */
+const LEAKED_INJECTION_RE = /-skill-[0-9a-f]{8}$/;
+
 export interface Finding {
   code: string;
   path: string;
@@ -246,6 +252,41 @@ export function validateRepo(repoRootInput: string, skillsDirName: string, skill
 
     if (resolvedTargets.length === DISCOVERY_ROOTS.length && new Set(resolvedTargets).size !== 1) {
       add("discovery.targets_diverge", skillName, "Codex and Claude discovery entries must resolve to the same directory.");
+    }
+  }
+
+  // Leaked eval injections. Tier 1 used to mount its candidate straight into
+  // a live discovery root and remove it in a `finally`; a run killed first
+  // (a backgrounded harness reaped at end-of-turn was enough) left the
+  // directory behind. Injection is now confined to a throwaway sandbox, so
+  // nothing new can appear here -- but older leftovers are still live,
+  // discoverable skills whose description is character-identical to the
+  // candidate they were measuring, which silently deflates the trigger rate
+  // of every later run in the same repo. Reported, never deleted: this is a
+  // validator.
+  //
+  // Deliberately narrow. A discovery root legitimately holds entries that
+  // are not under the canonical skills dir at all -- a consumer following
+  // this repo's layout may mount skills from a marketplace or a plugin --
+  // so only the injection's exact fingerprint is flagged, and only when the
+  // entry is a real directory (never a symlink: those are the legitimate
+  // mounts). `discoverSkills` is the reference set rather than `names`,
+  // which `--skill` narrows.
+  const canonicalNames = new Set(discoverSkills(skillsDir));
+  for (const root of DISCOVERY_ROOTS) {
+    const rootPath = join(repoRoot, root);
+    if (!isDirectory(rootPath)) continue;
+    for (const name of readdirSync(rootPath).sort()) {
+      if (name.startsWith(".")) continue; // .DS_Store and friends are not mounts
+      if (canonicalNames.has(name)) continue;
+      if (!LEAKED_INJECTION_RE.test(name)) continue;
+      const entry = join(rootPath, name);
+      if (isSymlink(entry) || !isDirectory(entry)) continue;
+      add(
+        "discovery.leaked_injection",
+        entry,
+        "Leftover Tier 1 trigger injection: a live, discoverable skill that competes with real candidates. Remove it.",
+      );
     }
   }
 

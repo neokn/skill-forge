@@ -85,8 +85,14 @@ Progressive disclosure is the size-control mechanism: metadata always loaded →
 | E9 | Suite edits (the runbook's `evals[]`) and baseline edits land as their own iteration — never edit skill + suite + baseline in the same measured run | rubric |
 | E10 | The grader is validated with a known-good and a known-bad fixture before its verdicts on a new suite are trusted | rubric (workspace evidence) |
 | E11 | Prefer a grader/reviewer model different from the executor model (same CLI stratum; pass `--model` to `grade-result`). When they are the same, the report must disclose it — same-model grading carries a known leniency bias. Either way the concrete grader model is recorded (`grading.json` `grader.model`, `history.json` `grader_model`) | rubric |
+| E12 | A gate-closing run includes held-out evidence the skill was not tuned to: at least one eval never used as feedback during the improvement iterations that produced the candidate (a held-out split, or a freshly written case pre-registered per E7). A fixed suite iterated against for rounds is a training set — passing it stops evidencing generalization, and the overfit shows up as a BETTER delta, which E3 cannot catch. `grade-result review` runs a mechanical n-gram overlap check between the skill text and `evals[]` prompts (report-only: `review.json` `overfit_check`, flagged evals listed in review.md); a flag must be resolved — generalize the skill wording, or justify it in the ledger — before the gate closes | rubric + mechanical flag |
 
 ## Shipping bar (defaults — a skill ships when all applicable gates pass)
+
+The bar is read at two evidence levels, and every report states which one it delivers:
+
+- **Validation (first measured run)** — what executing the suite on a scaffolded runbook's own dials (`executor: subagent`, `runs_per_configuration: 1`) delivers: the gates below evaluated on whatever dials the iteration actually ran, reported with raw counts, the carrier, and `low_n` labels. Honest directional evidence that the skill teaches what it claims. The create-skill authoring loop deliberately hands back *below* this level — hermetic RED baseline plus informal subagent spot-checks, no measured iteration — so the first validation-level run is typically user-initiated, after authoring.
+- **Certification (gate-closing)** — required wherever a claim rests on the numbers: a regression verdict, a publish-grade "proven better", a repo's gating suite. Only here do the carrier and small-N rules below bind as gates: `executor: cli`, `runs_per_configuration` ≥ 3, held-out evidence (E12). A validation-level pass is never presented as a closed gate.
 
 | Gate | Default threshold |
 |------|-------------------|
@@ -101,4 +107,28 @@ Small-N honesty rules, applying to every tier:
 - Minimum 3 runs per configuration before comparing configurations.
 - A delta within noise of the threshold is "no evidence" — run more, don't round up.
 - Never present a single-run pass as validation of anything.
+- Iterating at n=1 is not a violation of the rule above, and is what a scaffolded runbook ships with: one run per configuration is a cheap directional signal for "did that edit help", and `low_n` labels it honestly. What n=1 may never do is *close* a gate. Raise `runs_per_configuration` to at least 3 for a gate-closing certification run — diagnosis is cheap, certification is not.
 - A run whose failure traces to harness/environment causes (see scenario-design.md's inconclusive verdicts) is neither a pass nor a fail — exclude it from pass-rate math and low-N counts rather than forcing it into one bucket.
+
+## Reporting requirements
+
+The human-facing report states:
+
+- target + baseline versions; tiers run and depth;
+- raw counts per configuration, with low-N flags;
+- the carrier (`executor`) alongside the CLI and model — a reader cannot infer isolation from a pass rate;
+- the delta vs baseline including its time/token/cost, with an explicit judgment of whether the lift justifies that cost — a +50pp lift for +13s and $0.12 is a different decision than +2pp for doubled tokens. Cost is USD, reported to 4 decimal places, and joins the judgment only for claude-executed runs; codex reports tokens only, never a fabricated cost;
+- failures grouped by root cause, with cited evidence;
+- eval_feedback and non-discriminating findings;
+- revision hypotheses labeled explicitly as hypotheses, not conclusions — validated only in a new frozen iteration, never by re-reading the same runs harder;
+- limitations, plus the next most valuable eval to add.
+
+Under `executor: cli`, a with_skill sandbox activates the CLI's own skills subsystem (its built-in skills list is present) while an empty baseline sandbox has no skills block at all, so every token/cost delta includes that platform overhead alongside the skill's own — report the measured delta as an upper bound on the skill's cost, not an isolated measurement of it. Under `executor: subagent` the same caveat applies to the *lift itself*, far more strongly (see below).
+
+## Execution-carrier rules
+
+The twin of the small-N rules above, because a scaffolded runbook ships loose on both dials at once (`executor: subagent`, `runs_per_configuration: 1`) and a gate-closing certification run tightens both in the same edit:
+
+- Running with `executor: subagent` is not a violation, and is what a scaffolded runbook ships with: evals run in-harness instead of spawning a hermetic CLI per run, which is a cheap directional signal for "did that edit help". **What subagent execution may never do is *close* a gate.** Switch `executor` to `cli` for a gate-closing certification run — same moment you raise `runs_per_configuration` to 3.
+- Two things the subagent carrier structurally cannot deliver — **a clean paired delta** (the lift is an upper bound: the baseline arm is hermetic precisely because a subagent baseline would inherit the session's skill registry) and **`events.jsonl`** (every `check-trace` process assertion silently falls back to LLM judgment) — must both be stated in any report built on it. Mechanics: `execution-modes.md`.
+- Carriers are separate result strata, exactly like CLIs. A subagent-executed iteration is never pooled with, nor used as the regression baseline for, a `cli`-executed one; `history.json`'s comparison key carries `executor` alongside `cli`/`model`/`effort` for that reason.

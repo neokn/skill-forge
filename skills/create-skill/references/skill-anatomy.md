@@ -70,7 +70,7 @@ description: This skill should be used when ...
 
 - `name` and `description` are the required, agent-agnostic core. The optional allow-listed extras are `license`, `allowed-tools`, `metadata` — platform adapters may use them; nothing else is legal.
 - The description is the skill's ONLY triggering mechanism. Writing rules: `writing-guide.md` § Description.
-- Platform-specific sidecars (e.g. a Codex `agents/openai.yaml`) are generated adapter artifacts: they may ship inside the skill (under `agents/`) so one directory serves every platform, but the SKILL.md body stays platform-neutral and never depends on them. Generate and refresh sidecars with tooling (`create-skill generate-openai-yaml`, rules in `references/openai-yaml.md`), don't hand-maintain them.
+- Platform-specific sidecars (e.g. a Codex `agents/openai.yaml`) are generated adapter artifacts the SKILL.md body never depends on — shipping policy and field rules: `references/openai-yaml.md`.
 
 ## Naming
 

@@ -15,7 +15,6 @@
  * here (as it was from claude_cli.ts before) so both drivers keep raising
  * the exact same class. */
 
-import { join } from "node:path";
 import { TimeoutError } from "../../../../shared/errors";
 import { waitForExit, type LaunchedProcess, type LaunchOptions } from "./base";
 
@@ -42,10 +41,10 @@ export interface CodexCliDeps {
  * bound (with a real FileSystemPort + IdsPort) by the composition layer to
  * `BaseService.injectCandidateSkill`. */
 export type InjectCandidateSkill = <T>(
-  skillsRoot: string,
+  mountDirName: string,
   skillName: string,
   skillDescription: string,
-  fn: (cleanName: string) => Promise<T>,
+  fn: (cleanName: string, sandbox: string) => Promise<T>,
 ) => Promise<T>;
 
 /** codex inherits the parent environment unchanged: CODEX_HOME (auth) must
@@ -108,17 +107,14 @@ export async function scanEvents(events: AsyncIterable<unknown> | Iterable<unkno
   return false;
 }
 
-function skillsRoot(projectRoot: string): string {
-  return join(projectRoot, ".agents", "skills");
-}
-
 export interface TriggerQueryOptions {
   model?: string | null;
   effort?: string | null;
 }
 
-/** Inject the candidate into the repo's .agents/skills, run `codex exec`,
- * scan events.
+/** Inject the candidate into a THROWAWAY sandbox's .agents/skills, run
+ * `codex exec` there, scan events. See the claude driver's counterpart for
+ * why the sandbox replaced the caller's project root.
  *
  * The query travels over stdin (`codex exec ... -` reads the prompt from
  * stdin rather than argv) -- argv stays static, avoiding Windows argv
@@ -132,17 +128,16 @@ export async function runTriggerQuery(
   skillName: string,
   skillDescription: string,
   timeout: number,
-  projectRoot: string,
   options: TriggerQueryOptions = {},
 ): Promise<boolean> {
   const { model, effort } = options;
-  return injectCandidateSkill(skillsRoot(projectRoot), skillName, skillDescription, async (cleanName) => {
+  return injectCandidateSkill(".agents", skillName, skillDescription, async (cleanName, sandbox) => {
     const cmd = ["codex", "exec", "--json", "--ephemeral", "-s", "read-only", "--skip-git-repo-check"];
     if (model) cmd.push("-m", model);
     if (effort) cmd.push("-c", `model_reasoning_effort=${effort}`);
     cmd.push("-"); // read the prompt from stdin, not argv
 
-    const child = deps.launch(cmd, { cwd: projectRoot, env: processEnv(), inputText: query });
+    const child = deps.launch(cmd, { cwd: sandbox, env: processEnv(), inputText: query });
     try {
       const streamStarted = performance.now();
       const triggered = await scanEvents(deps.iterStreamEvents(child, timeout), cleanName);
@@ -171,6 +166,14 @@ export interface BehavioralCommandOptions {
   model?: string | null;
   effort?: string | null;
   sandbox?: string;
+  /** Baseline runs add `--ignore-user-config --ignore-rules` -- codex's
+   * closest equivalent to claude's `--safe-mode` (followups spec §3):
+   * `$CODEX_HOME/config.toml` customizations and execpolicy `.rules` stay
+   * unloaded while auth still resolves through CODEX_HOME (verified against
+   * codex-cli 0.145.0's `exec --help`). Caveat recorded in the spec: with no
+   * explicit `-m`, ignoring the user config can change the default model, so
+   * gating runbooks should pin the model explicitly. */
+  safeMode?: boolean;
 }
 
 /** Command + stdin payload for one Tier 2/3 behavioral run; `-C` pins the
@@ -184,8 +187,9 @@ export function behavioralCommand(
   cwd: string,
   options: BehavioralCommandOptions = {},
 ): [cmd: string[], inputText: string] {
-  const { model, effort, sandbox = "workspace-write" } = options;
+  const { model, effort, sandbox = "workspace-write", safeMode = false } = options;
   const cmd = ["codex", "exec", "--json", "--ephemeral", "-s", sandbox, "--skip-git-repo-check", "-C", String(cwd)];
+  if (safeMode) cmd.push("--ignore-user-config", "--ignore-rules");
   if (model) cmd.push("-m", model);
   if (effort) cmd.push("-c", `model_reasoning_effort=${effort}`);
   cmd.push("-");

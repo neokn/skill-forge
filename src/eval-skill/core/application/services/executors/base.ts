@@ -28,6 +28,11 @@ export type LaunchedProcess = SpawnedProcess;
  * queued value; never exposed outside this module. */
 const TIMED_OUT = Symbol("timed-out");
 
+/** `mkdtemp` prefix for the throwaway Tier 1 trigger sandbox. Distinct from
+ * run_behavioral's `skf-` so a leftover is attributable to the tier that
+ * made it. */
+export const TRIGGER_SANDBOX_PREFIX = "skf-trigger-";
+
 export interface BaseServiceDeps {
   fs: FileSystemPort;
   ids: IdsPort;
@@ -43,34 +48,50 @@ export interface LaunchOptions {
 export interface CollectEventsOptions {
   env?: Record<string, string>;
   inputText?: string;
+  /** Live tap on the event stream: called once per parsed event, in stream
+   * order, with the same object the returned `events` array accumulates.
+   * Observability only -- a callback that throws aborts the collection, so
+   * sinks are expected to contain their own failures. */
+  onEvent?: (event: unknown) => void;
 }
 
 export interface BaseService {
-  /** Mount a uniquely-named minimal candidate skill (name + description
-   * only) under `skillsRoot` -- a platform's repo-level discovery root
-   * (.claude/skills or .agents/skills) -- run `fn(cleanName)` with it
-   * mounted, and remove it again once `fn` settles, whether it resolves or
+  /** Mint a throwaway sandbox, mount a uniquely-named minimal candidate
+   * skill (name + description only) inside it, run `fn(cleanName, sandbox)`,
+   * and remove the whole sandbox once `fn` settles, whether it resolves or
    * rejects. Port of the `@contextmanager`-based `inject_candidate_skill`:
    * JS has no `with`-statement equivalent, so the body that ran inside the
    * Python `with` block is passed here as `fn`, and this function's
    * `finally` does the cleanup the Python generator did after its `yield`.
    *
+   * The sandbox is a fresh `mkdtemp` directory holding exactly one
+   * discovery root (`mountDirName`, i.e. `.claude` or `.agents`) with the
+   * candidate inside it. It is NEVER the caller's project root: injecting
+   * into a live repo left real, discoverable skill directories behind
+   * whenever a run was killed before `finally` ran -- and those leftovers
+   * are not inert litter, they compete for the model's attention with
+   * character-identical descriptions and silently deflate every subsequent
+   * trigger measurement. Confinement is now structural rather than
+   * best-effort cleanup: nothing outside the sandbox is ever written.
+   *
    * Both drivers inject through this one implementation so Tier 1 measures
    * the identical object on either platform: a real skill directory, never
-   * a command-file proxy. The `-skill-<8 hex>` suffix keeps the injection
-   * collision-free with any real skill already mounted in the project
-   * (including the candidate itself, when a repo dogfoods its own skills)
-   * and gives the event scans an unambiguous needle. The description is
-   * flattened onto one line inside a double-quoted YAML scalar. skillsRoot
-   * is created when missing and removed on exit only when this call created
-   * it (and only if it ends up empty). A hard-killed run leaks the
-   * directory (no exit handler can run); leftovers are recognizable by the
-   * uuid suffix and gitignored in this repo. */
+   * a command-file proxy. The `-skill-<8 hex>` suffix gives the event scans
+   * an unambiguous needle (and stays collision-free against anything the
+   * host environment still contributes). The description is flattened onto
+   * one line inside a double-quoted YAML scalar.
+   *
+   * What is deliberately NOT copied here: the real skill's body. The
+   * synthesized two-field SKILL.md is what makes the description
+   * measurable -- `run-loop`'s improve-and-remeasure loop and `run-eval
+   * --description` both work by feeding a CANDIDATE description in as
+   * `skillDescription`. Mounting the on-disk skill instead would make every
+   * iteration measure the same unchanged description. */
   injectCandidateSkill<T>(
-    skillsRoot: string,
+    mountDirName: string,
     skillName: string,
     skillDescription: string,
-    fn: (cleanName: string) => Promise<T>,
+    fn: (cleanName: string, sandbox: string) => Promise<T>,
   ): Promise<T>;
 
   /** Spawn `cmd`, resolving cmd[0] on PATH first (so npm's `.cmd`/`.exe`
@@ -99,21 +120,18 @@ export interface BaseService {
 /** Build a `BaseService` bound to the given ports. */
 export function createBaseService(deps: BaseServiceDeps): BaseService {
   async function injectCandidateSkill<T>(
-    skillsRoot: string,
+    mountDirName: string,
     skillName: string,
     skillDescription: string,
-    fn: (cleanName: string) => Promise<T>,
+    fn: (cleanName: string, sandbox: string) => Promise<T>,
   ): Promise<T> {
     const uniqueId = deps.ids.shortHexId();
     const cleanName = `${skillName}-skill-${uniqueId}`;
-    const createdRoot = !deps.fs.existsSync(skillsRoot);
-    const skillDir = join(skillsRoot, cleanName);
+    const sandbox = deps.fs.mkdtempSync(TRIGGER_SANDBOX_PREFIX);
+    const skillDir = join(sandbox, mountDirName, "skills", cleanName);
 
     try {
-      // parents=True: ensure the root chain exists; exist_ok=False on the
-      // leaf: the final skillDir itself must not already exist.
-      deps.fs.mkdirSync(skillsRoot, { recursive: true });
-      deps.fs.mkdirSync(skillDir);
+      deps.fs.mkdirSync(skillDir, { recursive: true });
       const escapedDescription = skillDescription
         .replaceAll("\\", "\\\\")
         .replaceAll('"', '\\"')
@@ -128,19 +146,17 @@ export function createBaseService(deps: BaseServiceDeps): BaseService {
           `This skill handles: ${skillDescription}\n`,
         "utf-8",
       );
-      return await fn(cleanName);
+      return await fn(cleanName, sandbox);
     } finally {
+      // The whole sandbox goes, not just the skill dir -- it was minted
+      // here and nothing outside it was ever written. A hard kill (SIGKILL)
+      // can still leak it, but it leaks into the system temp dir where it
+      // is inert, rather than into a discovery root where it would be a
+      // live, competing skill.
       try {
-        deps.fs.rmSync(skillDir, { recursive: true, force: true });
+        deps.fs.rmSync(sandbox, { recursive: true, force: true });
       } catch {
         // best-effort cleanup, mirrors shutil.rmtree(ignore_errors=True)
-      }
-      if (createdRoot) {
-        try {
-          deps.fs.rmdirSync(skillsRoot); // only removes when empty, like Path.rmdir()
-        } catch {
-          // not empty (or already gone) -- leave it, mirrors the OSError catch
-        }
       }
     }
   }
@@ -168,6 +184,7 @@ export function createBaseService(deps: BaseServiceDeps): BaseService {
     try {
       const streamStarted = performance.now();
       for await (const event of iterStreamEvents(child, timeout)) {
+        options.onEvent?.(event);
         events.push(event);
       }
       // iterStreamEvents() can return either because the deadline expired or

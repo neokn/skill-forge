@@ -19,6 +19,10 @@ export class NodeFileSystem implements FileSystemPort {
     fs.writeFileSync(path, data, encoding);
   }
 
+  appendFileSync(path: string, data: string, encoding: "utf-8" = "utf-8"): void {
+    fs.appendFileSync(path, data, encoding);
+  }
+
   mkdirSync(path: string, options?: { recursive?: boolean }): void {
     fs.mkdirSync(path, options);
   }
@@ -51,8 +55,15 @@ export class NodeFileSystem implements FileSystemPort {
     fs.rmdirSync(path);
   }
 
-  cpSync(src: string, dest: string, options?: { recursive?: boolean; dereference?: boolean; filter?: (src: string) => boolean }): void {
-    fs.cpSync(src, dest, options);
+  cpSync(
+    src: string,
+    dest: string,
+    options?: { recursive?: boolean; dereference?: boolean; filter?: (src: string) => boolean; copyOnWrite?: boolean },
+  ): void {
+    const { copyOnWrite, ...rest } = options ?? {};
+    // COPYFILE_FICLONE (not _FORCE): "reflink if you can, plain copy if you
+    // can't" -- never an error on a filesystem without clone support.
+    fs.cpSync(src, dest, copyOnWrite ? { ...rest, mode: fs.constants.COPYFILE_FICLONE } : rest);
   }
 
   copyFileSync(src: string, dest: string): void {

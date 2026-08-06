@@ -104,6 +104,12 @@ export interface ExecuteRunOptions {
   timeout?: number;
   keepSandbox?: boolean;
   repoRoot?: string | null;
+  /** Live observability (`--stream`): mirror every event into a per-run
+   * `run-<N>.live.jsonl` next to the future run dir as it arrives, and
+   * print one-line `eventSummary` lines to stderr, labeled with the run's
+   * identity. Default off -- with it off, behavior is byte-for-byte the
+   * pre-stream pipeline. */
+  stream?: boolean;
 }
 
 /** Structural stand-in for whatever `getExecutor(cli)` returns -- only the
@@ -116,7 +122,7 @@ export interface BehavioralDriver {
   behavioralCommand(
     prompt: string,
     cwd: string,
-    options?: { model?: string | null; effort?: string | null },
+    options?: { model?: string | null; effort?: string | null; safeMode?: boolean },
   ): [cmd: string[], inputText: string];
   processEnv(): Record<string, string> | undefined;
   renderTranscript(events: unknown[]): string;
@@ -283,6 +289,22 @@ export function pyJsonDumps(value: unknown, options: { ensureAscii?: boolean } =
 
 // ---------------------------------------------------------------------------
 // sandbox population -- pure half
+
+/** Every platform discovery-root name, whether or not the running CLI reads
+ * it. `copyBack`'s stray sweep must exempt ALL of them: a sandbox built from
+ * a sandbox-base snapshot can carry a discovery root the current CLI never
+ * looks at, and sweeping that tree would copy an entire mounted skill --
+ * per-platform binary included -- into `runDir/outputs/_workdir/`. A mount
+ * tree is an INPUT, never evidence, regardless of which CLI is running. */
+export const MOUNT_DIR_NAMES = [".claude", ".agents"] as const;
+
+/** The configuration name that means "no skill" -- the control half of a
+ * paired comparison. Must stay a member of `KNOWN_CONFIGURATIONS`
+ * (`core/domain/run_iteration.ts`); a test pins the two together, because a
+ * silent drift here would not fail anything: the run would still execute,
+ * just with the wrong half of the pair measured. Declared here rather than
+ * imported to keep the two domain modules acyclic. */
+export const BASELINE_CONFIGURATION = "without_skill";
 
 /** Platform discovery-root name at the sandbox's top level -- present
  * (empty, for baseline runs, or with a mounted skill) regardless of
@@ -493,6 +515,100 @@ export function deriveMetricsCodex(events: unknown[]): MetricsParts {
     errorsEncountered,
     outputChars,
   };
+}
+
+// ---------------------------------------------------------------------------
+// live-stream event summaries (--stream)
+
+const SUMMARY_SNIPPET_MAX = 80;
+
+/** Collapse to one line (all whitespace runs -> single spaces) and cap at
+ * SUMMARY_SNIPPET_MAX chars -- stderr progress lines must never wrap or
+ * carry raw newlines. */
+function summarySnippet(text: string): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  return collapsed.length > SUMMARY_SNIPPET_MAX ? `${collapsed.slice(0, SUMMARY_SNIPPET_MAX)}…` : collapsed;
+}
+
+/** One-line human summary of a single stream event, for `--stream`'s live
+ * stderr feed. Understands the same claude/codex shapes deriveMetricsClaude/
+ * deriveMetricsCodex parse; anything else -- partial-message deltas, unknown
+ * types, non-objects -- returns null, meaning "print nothing" (the live
+ * events file still records every event verbatim). */
+export function eventSummary(event: unknown): string | null {
+  if (!isRecord(event)) return null;
+  const etype = event["type"];
+
+  if (etype === "system") {
+    if (event["subtype"] !== "init") return null;
+    const model = asStr(event["model"]);
+    return model ? `init model=${model}` : "init";
+  }
+
+  if (etype === "assistant") {
+    const message = asRecord(event["message"]);
+    const content = Array.isArray(message["content"]) ? message["content"] : [];
+    const parts: string[] = [];
+    for (const rawItem of content) {
+      const item = asRecord(rawItem);
+      if (item["type"] === "tool_use") {
+        parts.push(`tool_use ${asStr(item["name"], "?")}`);
+      } else if (item["type"] === "text" && typeof item["text"] === "string" && item["text"].trim() !== "") {
+        parts.push(`text "${summarySnippet(item["text"])}"`);
+      }
+    }
+    return parts.length > 0 ? parts.join("; ") : null;
+  }
+
+  if (etype === "user") {
+    const message = asRecord(event["message"]);
+    const content = Array.isArray(message["content"]) ? message["content"] : [];
+    let results = 0;
+    let errors = 0;
+    for (const rawItem of content) {
+      const item = asRecord(rawItem);
+      if (item["type"] === "tool_result") {
+        results += 1;
+        if (item["is_error"]) errors += 1;
+      }
+    }
+    if (results === 0) return null;
+    let line = "tool_result";
+    if (results > 1) line += ` x${results}`;
+    if (errors > 0) line += ` (${errors} error${errors > 1 ? "s" : ""})`;
+    return line;
+  }
+
+  if (etype === "result") {
+    const resultText = event["result"];
+    const chars = typeof resultText === "string" ? resultText.length : 0;
+    let line = `result ${chars} chars`;
+    const cost = event["total_cost_usd"];
+    if (typeof cost === "number") line += ` cost=$${cost}`;
+    const api = event["duration_api_ms"];
+    if (typeof api === "number") line += ` api=${api}ms`;
+    return line;
+  }
+
+  if (etype === "item.completed") {
+    const item = asRecord(event["item"]);
+    const itemType = codexItemType(event);
+    if (itemType === "") return null;
+    if (itemType === "agent_message" && typeof item["text"] === "string") {
+      return `${itemType} "${summarySnippet(item["text"])}"`;
+    }
+    if (itemType === "command_execution") {
+      let line = itemType;
+      const exitCode = item["exit_code"];
+      if (typeof exitCode === "number") line += ` exit=${exitCode}`;
+      const command = item["command"];
+      if (typeof command === "string" && command.trim() !== "") line += ` "${summarySnippet(command)}"`;
+      return line;
+    }
+    return itemType;
+  }
+
+  return null;
 }
 
 // ---------------------------------------------------------------------------

@@ -38,6 +38,7 @@
  * reference `tests/grade_result.test.ts` imports as `base.collectEvents`. */
 
 import { nodeFileSystem } from "../adapters/secondary/fs/node-file-system";
+import { systemEnvironment } from "../adapters/secondary/env/system-environment";
 import { collectEvents } from "./executors/base";
 import { getExecutor } from "./executors/index";
 import {
@@ -51,6 +52,8 @@ import {
   type GradeResultUseCase,
 } from "../core/application/use-cases/grade_result";
 import type { DispatchResult, GradeState, ReviewArgs, RunArgs } from "../core/domain/grade_result";
+import { createPool } from "../core/domain/run_iteration";
+import { main as renderReportMain } from "./render_report";
 import { loadRunbook } from "./utils";
 
 export * from "../core/domain/grade_result";
@@ -60,10 +63,12 @@ export * from "../core/domain/grade_result";
 
 /** The ONE mutable deps instance -- see this module's doc comment. */
 export const deps: GradeResultDeps = {
+  env: systemEnvironment,
   getExecutor,
   collectEvents,
   fs: nodeFileSystem,
   loadRunbook,
+  createPool,
 };
 
 // ---------------------------------------------------------------------------
@@ -76,8 +81,9 @@ export function dispatch(
   cwd: string,
   timeout: number,
   model: string | null,
+  effort: string | null = null,
 ): Promise<DispatchResult> {
-  return coreDispatch(deps, cliName, prompt, cwd, timeout, model);
+  return coreDispatch(deps, cliName, prompt, cwd, timeout, model, effort);
 }
 
 export function nearestEvalMetadata(runDir: string): Record<string, unknown> | null {
@@ -107,6 +113,9 @@ export function cmdReview(args: ReviewArgs): Promise<number> {
 export const gradeResultMainDeps: GradeResultUseCase = {
   cmdRun,
   cmdReview,
+  // review's automatic post-verdict render -- the same wired sibling `main`
+  // run_runbook's composition chains (see its steps wiring).
+  renderReport: (argv) => renderReportMain(argv),
 };
 
 // ---------------------------------------------------------------------------

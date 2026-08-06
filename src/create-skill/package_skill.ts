@@ -48,15 +48,14 @@ export const ALLOWED_PROPERTIES = new Set(["name", "description", "license", "al
 
 /** The exact binary-distribution platform matrix (`bun build --compile
  * --target=bun-<platform>` names). No other target is ever produced. */
-export const PLATFORMS = ["darwin-arm64", "windows-x64"] as const;
+export const PLATFORMS = ["darwin-arm64", "linux-x64", "windows-x64"] as const;
 
 /** Dev-built local platform binaries that must never leak into a packaged
  * `.skill` (they belong under a skill's `bin/`, produced by a previous local
  * `--platform` run, and are excluded from every walked entry regardless of
  * which platform is being packaged right now — see Step 4 of this task). Matches
- * e.g. `bin/eval-skill-darwin-arm64` or `bin/eval-skill-windows-x64.exe`.
- * `linux` stays in the pattern even though linux-x64 left the build matrix:
- * a stale pre-removal dev build sitting in `bin/` must still be excluded. */
+ * e.g. `bin/eval-skill-darwin-arm64`, `bin/eval-skill-linux-x64`, or
+ * `bin/eval-skill-windows-x64.exe`. */
 const DEV_BINARY_PATTERN = /^bin\/.+-(darwin|linux|windows)-[a-z0-9_]+(\.exe)?$/;
 
 /** Splits `--platform <value>|--platform=<value>` and `--entry

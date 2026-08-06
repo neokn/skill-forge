@@ -104,10 +104,18 @@ export interface FindProjectRootDeps {
 
 /** Port of `find_project_root`: find the selected CLI's nearest
  * project-level skill-discovery root -- the nearest ancestor of `start`
- * (inclusive, walking up to and including the filesystem root) whose
- * platform discovery dir (`.agents` for codex, `.claude` otherwise)
- * exists; falls back to the resolved `start` itself when no ancestor has
- * one. */
+ * (inclusive) whose platform discovery dir (`.agents` for codex, `.claude`
+ * otherwise) exists; falls back to the resolved `start` itself when no
+ * ancestor has one.
+ *
+ * The walk is bounded by the repository `start` lives in (followups spec
+ * §7): a directory carrying `.git` -- a dir for a normal checkout, a FILE
+ * for a linked worktree, hence a bare existence check -- is the last level
+ * inspected. Without the bound, a repo lacking its own discovery dir walks
+ * past its root and, on a dev machine where `~/GitHub/.claude` or
+ * `~/.claude` exists, lands the "project root" in an unrelated project or
+ * the home directory. Outside any repository (e.g. a mkdtemp sandbox) the
+ * walk still runs to the filesystem root, exactly as before. */
 export function findProjectRoot(deps: FindProjectRootDeps, cli: string, start?: string): string {
   if (!(CLI_NAMES as readonly string[]).includes(cli)) {
     throw new Error(`Unknown CLI ${pyRepr(cli)}; expected one of ${CLI_NAMES.join(", ")}`);
@@ -119,11 +127,23 @@ export function findProjectRoot(deps: FindProjectRootDeps, cli: string, start?: 
   let current = startResolved;
   while (true) {
     if (isDirectory(deps.fs, join(current, discoveryDir))) return current;
+    if (pathExists(deps.fs, join(current, ".git"))) break; // repo boundary: never walk out of the repo
     const parent = dirname(current);
     if (parent === current) break; // reached the filesystem root, already checked above
     current = parent;
   }
   return startResolved;
+}
+
+/** Existence regardless of type -- `.git` is a directory in a normal
+ * checkout but a file in a linked worktree, and either bounds the walk. */
+function pathExists(fs: Pick<FileSystemPort, "statSync">, path: string): boolean {
+  try {
+    fs.statSync(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -149,13 +169,12 @@ async function runSingleQuery(
   skillName: string,
   skillDescription: string,
   timeout: number,
-  projectRoot: string,
   cli: string,
   model: string | null,
   effort: string | null,
 ): Promise<boolean> {
   const driver = deps.getExecutor(cli);
-  return driver.runTriggerQuery(query, skillName, skillDescription, timeout, projectRoot, { model, effort });
+  return driver.runTriggerQuery(query, skillName, skillDescription, timeout, { model, effort });
 }
 
 /** Port of `run_eval`: run the full eval set through a bounded worker pool
@@ -187,7 +206,6 @@ export async function runEval(deps: RunEvalDeps, options: RunEvalOptions): Promi
     description,
     numWorkers,
     timeout,
-    projectRoot,
     cli,
     runsPerQuery = 1,
     triggerThreshold = 0.5,
@@ -226,7 +244,6 @@ export async function runEval(deps: RunEvalDeps, options: RunEvalOptions): Promi
           skillName,
           description,
           timeout,
-          projectRoot,
           cli,
           model,
           effort,

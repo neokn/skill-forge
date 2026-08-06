@@ -62,7 +62,7 @@ const USAGE = `usage: ${PROG} [-h] --cli {claude,codex}
                          WORKSPACE --run-number RUN_NUMBER
                          [--skill-dir SKILL_DIR] [--model MODEL]
                          [--effort EFFORT] [--timeout TIMEOUT]
-                         [--keep-sandbox] [--repo-root REPO_ROOT]`;
+                         [--keep-sandbox] [--repo-root REPO_ROOT] [--stream]`;
 
 /** Short, hand-written stand-in for argparse's auto-generated `-h`/`--help`
  * output. Not a byte-for-byte reproduction of argparse's usage-block
@@ -94,7 +94,10 @@ options:
   --keep-sandbox        skip sandbox cleanup; print its path to stderr
   --repo-root REPO_ROOT
                         base directory for resolving this eval's fixture
-                        files[] entries (default: cwd)`;
+                        files[] entries (default: cwd)
+  --stream              live observability: mirror events into a per-run
+                        run-<N>.live.jsonl (removed on success) and print
+                        one-line event summaries to stderr`;
 
 interface ParsedArgs {
   cli: string;
@@ -110,6 +113,7 @@ interface ParsedArgs {
   timeout: number;
   keepSandbox: boolean;
   repoRoot: string | null;
+  stream: boolean;
 }
 
 const INT_PATTERN = /^\s*[+-]?\d+\s*$/;
@@ -126,6 +130,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
   let model: string | null = null;
   let effort: string | null = null;
   let timeout = DEFAULT_TIMEOUT;
+  let stream = false;
   let keepSandbox = false;
   let repoRoot: string | null = null;
 
@@ -247,6 +252,13 @@ function parseCliArgs(argv: string[]): ParsedArgs {
       case "--repo-root":
         repoRoot = takeValue();
         break;
+      case "--stream":
+        if (inlineValue !== null) {
+          throw new CliUsageError(`argument --stream: ignored explicit argument '${inlineValue}'`);
+        }
+        stream = true;
+        i += 1;
+        break;
       default:
         throw new CliUsageError(`unrecognized arguments: ${token}`);
     }
@@ -279,6 +291,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     timeout,
     keepSandbox,
     repoRoot,
+    stream,
   };
 }
 
@@ -407,6 +420,7 @@ export function createMain(deps: RunBehavioralUseCase): (argv: string[]) => Prom
         timeout: args.timeout,
         keepSandbox: args.keepSandbox,
         repoRoot: args.repoRoot ? args.repoRoot : null,
+        stream: args.stream,
       });
     } catch (err) {
       // executeRun() itself now converts its own post-collectEvents failures

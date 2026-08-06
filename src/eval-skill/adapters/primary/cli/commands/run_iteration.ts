@@ -47,7 +47,7 @@ const USAGE = `usage: ${PROG} [-h] --cli {claude,codex} --runbook RUNBOOK --work
                          WORKSPACE [--workers WORKERS] [--model MODEL]
                          [--effort EFFORT] [--timeout TIMEOUT]
                          [--old-skill-dir OLD_SKILL_DIR]
-                         [--repo-root REPO_ROOT]`;
+                         [--repo-root REPO_ROOT] [--stream]`;
 
 /** Short, hand-written stand-in for argparse's auto-generated `-h`/`--help`
  * output. Not a byte-for-byte reproduction of argparse's usage-block
@@ -79,7 +79,11 @@ options:
                         old_skill
   --repo-root REPO_ROOT
                         repo root for resolving target_skill (default: cwd);
-                        passed through to execute_run`;
+                        passed through to execute_run
+  --stream              live observability: mirror each run's events into a
+                        per-run run-<N>.live.jsonl (tail -f-able; removed on
+                        success) and print one-line event summaries to stderr,
+                        labeled <eval>/<configuration>/run-<N>`;
 
 interface ParsedArgs {
   cli: string;
@@ -91,6 +95,7 @@ interface ParsedArgs {
   timeout: number;
   oldSkillDir: string | null;
   repoRoot: string | null;
+  stream: boolean;
 }
 
 const INT_PATTERN = /^\s*[+-]?\d+\s*$/;
@@ -115,6 +120,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
   let timeout = DEFAULT_TIMEOUT;
   let oldSkillDir: string | null = null;
   let repoRoot: string | null = null;
+  let stream = false;
 
   let i = 0;
   while (i < argv.length) {
@@ -188,6 +194,15 @@ function parseCliArgs(argv: string[]): ParsedArgs {
       case "--repo-root":
         repoRoot = takeValue();
         break;
+      case "--stream":
+        // Boolean flag -- no value slot, unlike every case above (argparse
+        // store_true equivalent): `--stream=x` is rejected as unrecognized.
+        if (inlineValue !== null) {
+          throw new CliUsageError(`unrecognized arguments: ${token}`);
+        }
+        stream = true;
+        i += 1;
+        break;
       default:
         throw new CliUsageError(`unrecognized arguments: ${token}`);
     }
@@ -211,6 +226,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     timeout,
     oldSkillDir,
     repoRoot,
+    stream,
   };
 }
 
@@ -319,7 +335,7 @@ export function createMain(deps: RunIterationUseCase): (argv: string[]) => Promi
       const workspace = workspaceBase;
       deps.ensureWorkspace(workspace);
       try {
-        deps.snapshotSkills(workspace, configurationSkillDirs);
+        deps.mintSandboxBase(workspace, args.cli, configurationSkillDirs);
       } catch (err) {
         if (err instanceof UsageError) {
           console.error(`ERROR: ${err.message}`);
@@ -337,6 +353,7 @@ export function createMain(deps: RunIterationUseCase): (argv: string[]) => Promi
         timeout: args.timeout,
         repoRoot,
         workers: args.workers,
+        stream: args.stream,
       });
 
       const output = {
@@ -362,7 +379,7 @@ export function createMain(deps: RunIterationUseCase): (argv: string[]) => Promi
       for (const combo of combos) {
         const comboWs = comboWorkspace(workspaceBase, combo.slug);
         deps.ensureWorkspace(comboWs);
-        deps.snapshotSkills(comboWs, configurationSkillDirs);
+        deps.mintSandboxBase(comboWs, args.cli, configurationSkillDirs);
       }
     } catch (err) {
       if (err instanceof UsageError) {
@@ -384,6 +401,7 @@ export function createMain(deps: RunIterationUseCase): (argv: string[]) => Promi
       repoRoot,
       workers: args.workers,
       selfCommand: selfInvocation(process.execPath, Bun.main),
+      stream: args.stream,
     });
 
     const totals: Record<string, number> = { ok: 0, harness_failure: 0 };

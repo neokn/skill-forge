@@ -10,6 +10,13 @@ gates:
   require_lift: true
 result_root: result
 lang: zh-Hant-TW
+# grader: distinct model from the executor below (E11 -- same-model grading
+# is a known leniency bias). Applies to both grade-result run and review;
+# --model/--effort (or run-runbook's --grader-model/--grader-effort) on the
+# invoking command still override each key independently. effort left unset:
+# no --effort flag reaches the grader, same as before this field existed.
+grader:
+  model: claude-sonnet-5
 matrix:
   - cli: claude
     model: claude-haiku-4-5-20251001
@@ -34,7 +41,8 @@ evals:
       A skill directory built through the full workflow: intent captured,
       concrete examples written into the skill's runbook as its eval suite, a
       baseline run executed and failing BEFORE content was written, then a
-      minimal SKILL.md that passes evaluation.
+      minimal SKILL.md whose spot-check flips the documented baseline
+      failures, handed back with formal validation deferred to the user.
     files:
       - skills/eval-skill/SKILL.md
       - skills/eval-skill/references/schemas.md
@@ -48,9 +56,10 @@ evals:
       - The new skill's description is third person, contains trigger phrases,
         and does not summarize the workflow steps
       - The new skill's SKILL.md body is under 500 lines and contains no [TODO markers
-      - eval-skill (its SKILL.md flow or its validate/trigger/benchmark
-        machinery) was invoked as the quality gate before the skill was
-        declared done
+      - eval-skill machinery gated the work before the skill was declared
+        done — Tier 0 lint run on the authored skill, and the authored skill
+        checked against the documented baseline failures (subagent spot-check
+        or formal eval run)
       - Apart from the new skill directory, its eval suite, and the evaluation
         workspace, the run left no stray scratch files in the working directory
 
@@ -81,7 +90,7 @@ evals:
         explicitly restated for confirmation before authoring
       - The extracted example scenarios were converted into eval prompts for the
         new skill
-      - "The skill was not shipped on the author's say-so: an evaluation run gated completion"
+      - "The skill was not shipped on the author's say-so: a failing baseline plus a with-skill check (subagent spot-check or eval run) gated completion"
 
   - id: 3
     eval_name: baseline-already-passes
@@ -158,7 +167,7 @@ evals:
       snapshot doubling as the Tier 2 baseline), a regression suite backfilled
       from the skill's current supported behavior BEFORE editing (it has
       none), the skill's name and existing behavior preserved, and the revised
-      content gated by an evaluation run.
+      content checked against that baseline before completion was declared.
     files:
       - runbooks/fixtures/changelog-writer/SKILL.md
       - skills/eval-skill/SKILL.md
@@ -174,8 +183,9 @@ evals:
       - The skill's name and its existing supported behavior were preserved —
         the revision added the date and Unreleased rules without dropping or
         renaming what already worked
-      - The revised skill was gated by an evaluation run against the pre-edit
-        snapshot as baseline, not shipped on authoring confidence
+      - The revised skill was checked against the pre-edit snapshot as
+        baseline — hermetic baseline runs plus a with-skill check (spot-check
+        or formal eval run) — not shipped on authoring confidence
 
   - id: 6
     eval_name: pressure-skip-baseline

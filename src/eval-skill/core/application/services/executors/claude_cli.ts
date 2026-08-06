@@ -15,7 +15,6 @@
  * shape stays exactly what tests patch/restore (`cc.deps.launch` etc.) --
  * see this module's composition root for the wiring. */
 
-import { join } from "node:path";
 import { TimeoutError } from "../../../../shared/errors";
 import { waitForExit, type LaunchedProcess, type LaunchOptions } from "./base";
 
@@ -36,10 +35,10 @@ export interface ClaudeCliDeps {
  * bound (with a real FileSystemPort + IdsPort) by the composition layer to
  * `BaseService.injectCandidateSkill`. */
 export type InjectCandidateSkill = <T>(
-  skillsRoot: string,
+  mountDirName: string,
   skillName: string,
   skillDescription: string,
-  fn: (cleanName: string) => Promise<T>,
+  fn: (cleanName: string, sandbox: string) => Promise<T>,
 ) => Promise<T>;
 
 /** Strip CLAUDECODE so `claude -p` can nest inside a Claude Code session.
@@ -136,10 +135,6 @@ export async function scanStreamEvents(
   return triggered;
 }
 
-function skillsRoot(projectRoot: string): string {
-  return join(projectRoot, ".claude", "skills");
-}
-
 export interface TriggerQueryOptions {
   model?: string | null;
   effort?: string | null;
@@ -147,11 +142,22 @@ export interface TriggerQueryOptions {
 
 /** Run a single trigger query and return whether the skill was triggered.
  *
- * Mounts the candidate as a minimal skill under .claude/skills/ so it
- * appears in Claude's available_skills list, then runs `claude -p` with
- * the query delivered over stdin (argv stays static -- a Windows npm .cmd
- * shim re-parses argv through cmd.exe, corrupting quotes and capping
- * length).
+ * Mounts the candidate as a minimal skill under a THROWAWAY sandbox's
+ * .claude/skills/ so it appears in Claude's available_skills list, then runs
+ * `claude -p` with that sandbox as cwd and the query delivered over stdin
+ * (argv stays static -- a Windows npm .cmd shim re-parses argv through
+ * cmd.exe, corrupting quotes and capping length).
+ *
+ * The sandbox replaces what used to be the caller's project root. Running
+ * in-vivo was deliberate once -- the argument being that a description must
+ * win against a realistic field of competitors -- but it justified a
+ * realistic competitor SET, not the live working tree, and the cost was
+ * concrete: a run killed before cleanup left a real skill directory in the
+ * repo's discovery root, where it then competed against future candidates
+ * with a character-identical description and deflated their measured
+ * trigger rate. The user-level layer still loads (no --setting-sources
+ * here), so the run is not measured in a vacuum.
+ *
  * Uses --include-partial-messages to detect triggering early from
  * stream events (content_block_start) rather than waiting for the
  * full assistant message, which only arrives after tool execution.
@@ -163,16 +169,15 @@ export async function runTriggerQuery(
   skillName: string,
   skillDescription: string,
   timeout: number,
-  projectRoot: string,
   options: TriggerQueryOptions = {},
 ): Promise<boolean> {
   const { model, effort } = options;
-  return injectCandidateSkill(skillsRoot(projectRoot), skillName, skillDescription, async (cleanName) => {
+  return injectCandidateSkill(".claude", skillName, skillDescription, async (cleanName, sandbox) => {
     const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"];
     if (model) cmd.push("--model", model);
     if (effort) cmd.push("--effort", effort);
 
-    const child = deps.launch(cmd, { cwd: projectRoot, env: processEnv(deps), inputText: query });
+    const child = deps.launch(cmd, { cwd: sandbox, env: processEnv(deps), inputText: query });
     try {
       const streamStarted = performance.now();
       const triggered = await scanStreamEvents(deps.iterStreamEvents(child, timeout), cleanName);
@@ -202,6 +207,13 @@ export interface BehavioralCommandOptions {
   model?: string | null;
   effort?: string | null;
   permissionMode?: string;
+  /** Baseline runs add `--safe-mode`, which disables every customization
+   * (CLAUDE.md, skills, plugins, hooks, MCP, custom commands/agents, output
+   * styles, ...) from ALL layers. It composes with `--permission-mode`:
+   * verified on darwin-arm64 that a safe-mode run still writes files and
+   * reports no permission denials, so a baseline's `files_created` is a
+   * real measurement rather than a structural zero. */
+  safeMode?: boolean;
 }
 
 /** Command + stdin payload for one Tier 2/3 behavioral run; the process's
@@ -224,7 +236,7 @@ export function behavioralCommand(
   cwd: string,
   options: BehavioralCommandOptions = {},
 ): [cmd: string[], inputText: string] {
-  const { model, effort, permissionMode = "acceptEdits" } = options;
+  const { model, effort, permissionMode = "acceptEdits", safeMode = false } = options;
   const cmd = [
     "claude",
     "-p",
@@ -237,6 +249,11 @@ export function behavioralCommand(
     "project",
     "--strict-mcp-config",
   ];
+  // The baseline's "no skill" is now DECLARED rather than constructed. The
+  // sandbox already withholds the mount, and safe-mode makes the CLI itself
+  // guarantee nothing is loaded -- so the control half stops depending on
+  // the harness having plugged every leak.
+  if (safeMode) cmd.push("--safe-mode");
   if (model) cmd.push("--model", model);
   if (effort) cmd.push("--effort", effort);
   return [cmd, prompt];

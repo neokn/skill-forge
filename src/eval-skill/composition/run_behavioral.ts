@@ -90,6 +90,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeFileSystem } from "../adapters/secondary/fs/node-file-system";
 import { systemEnvironment } from "../adapters/secondary/env/system-environment";
+import { cryptoIds } from "../adapters/secondary/ids/crypto-ids";
+import { nodeProcessSignals } from "../adapters/secondary/process/node-signal-handler";
 import { bunProcessRunner } from "../adapters/secondary/process/bun-process-runner";
 import { collectEvents } from "./executors/base";
 import { getExecutor } from "./executors/index";
@@ -99,6 +101,7 @@ import {
   copyFixtures as coreCopyFixtures,
   deriveMetrics as coreDeriveMetrics,
   executeRun as coreExecuteRun,
+  mintSandboxBase as coreMintSandboxBase,
   mountSkill as coreMountSkill,
   populateSandbox as corePopulateSandbox,
   quarantinePartialRunDir as coreQuarantinePartialRunDir,
@@ -132,7 +135,10 @@ function realMkdtemp(prefix: string): string {
 }
 
 function realRmtree(path: string): void {
-  rmSync(path, { recursive: true });
+  // force: an already-removed path is a no-op -- a signal handler or
+  // concurrent cleanup may delete the sandbox first, and the finally-path
+  // rmtreeWithRetry must not spin its whole backoff budget over ENOENT.
+  rmSync(path, { recursive: true, force: true });
 }
 
 function realSleep(seconds: number): Promise<void> {
@@ -159,8 +165,19 @@ export function mountSkill(sandbox: string, cli: string, skillDir: string | null
   return coreMountSkill(deps, sandbox, cli, skillDir);
 }
 
-export function populateSandbox(sandbox: string, cli: string, evalSpec: EvalSpec, skillDir: string | null, repoRoot: string): void {
-  return corePopulateSandbox(deps, sandbox, cli, evalSpec, skillDir, repoRoot);
+export function populateSandbox(
+  sandbox: string,
+  cli: string,
+  evalSpec: EvalSpec,
+  baseDir: string | null,
+  skillDir: string | null,
+  repoRoot: string,
+): void {
+  return corePopulateSandbox(deps, sandbox, cli, evalSpec, baseDir, skillDir, repoRoot);
+}
+
+export function mintSandboxBase(workspace: string, cli: string, configurationSkillDirs: Record<string, string | null>): void {
+  return coreMintSandboxBase(deps, workspace, cli, configurationSkillDirs);
 }
 
 export function deriveMetrics(cli: string, events: unknown[], transcript: string, outputsDir: string): Metrics {
@@ -205,6 +222,8 @@ export function executeRun(options: ExecuteRunOptions): Promise<ExecuteRunResult
 export const deps: RunBehavioralDeps = {
   fs: nodeFileSystem,
   env: systemEnvironment,
+  ids: cryptoIds,
+  signals: nodeProcessSignals,
   currentEnvironment: () => bunProcessRunner.currentEnvironment(),
   getExecutor,
   collectEvents,

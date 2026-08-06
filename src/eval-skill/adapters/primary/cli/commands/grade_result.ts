@@ -19,7 +19,7 @@
 
 import type { CliName } from "../../../../core/application/services/executors/index";
 import type { GradeResultUseCase } from "../../../../core/application/use-cases/grade_result";
-import type { ReviewArgs, RunArgs } from "../../../../core/domain/grade_result";
+import { DEFAULT_GRADE_WORKERS, type ReviewArgs, type RunArgs } from "../../../../core/domain/grade_result";
 import { pyRepr } from "../../../../shared/py";
 
 const DEFAULT_TIMEOUT = 600;
@@ -42,9 +42,9 @@ const PROG = "grade_result.ts";
 class CliUsageError extends Error {}
 class HelpRequested extends Error {}
 
-const TOP_USAGE = `usage: ${PROG} [-h] --cli {claude,codex} [--model MODEL] [--timeout TIMEOUT] {run,review} ...`;
-const RUN_USAGE = `usage: ${PROG} run [-h] [--regrade] [--runbook RUNBOOK] targets [targets ...]`;
-const REVIEW_USAGE = `usage: ${PROG} review [-h] [--runbook RUNBOOK] [--min-pass-rate MIN_PASS_RATE] iteration_dir`;
+const TOP_USAGE = `usage: ${PROG} [-h] --cli {claude,codex} [--model MODEL] [--effort EFFORT] [--timeout TIMEOUT] {run,review} ...`;
+const RUN_USAGE = `usage: ${PROG} run [-h] [--regrade] [--runbook RUNBOOK] [--workers WORKERS] targets [targets ...]`;
+const REVIEW_USAGE = `usage: ${PROG} review [-h] [--runbook RUNBOOK] [--min-pass-rate MIN_PASS_RATE] [--no-render] iteration_dir`;
 
 const TOP_HELP = `${TOP_USAGE}
 
@@ -59,6 +59,7 @@ optional arguments:
   -h, --help            show this help message and exit
   --cli {claude,codex}  headless CLI for grader/reviewer processes
   --model MODEL         model id for the CLI (platform-scoped)
+  --effort EFFORT       reasoning-effort value for the CLI (platform-scoped)
   --timeout TIMEOUT     seconds per CLI process (default ${DEFAULT_TIMEOUT})`;
 
 const RUN_HELP = `${RUN_USAGE}
@@ -72,7 +73,11 @@ optional arguments:
   --runbook RUNBOOK
               runbook YAML supplying evals[].expected_output; when the
               graded eval has one, grading.json also gets
-              expected_output_comparison`;
+              expected_output_comparison
+  --workers WORKERS
+              graders to run in parallel (default ${DEFAULT_GRADE_WORKERS}).
+              Keep low when nesting inside a live CLI session; raise it
+              when grading from a non-nested context`;
 
 const REVIEW_HELP = `${REVIEW_USAGE}
 
@@ -83,7 +88,10 @@ optional arguments:
   -h, --help            show this help message and exit
   --runbook RUNBOOK     runbook YAML supplying the gates{} config
   --min-pass-rate MIN_PASS_RATE
-                        override the min_pass_rate gate (default 0.8)`;
+                        override the min_pass_rate gate (default 0.8)
+  --no-render           skip the automatic report.html render that follows
+                        the verdict (run-runbook passes this: it renders once
+                        at the iteration root itself)`;
 
 const INT_PATTERN = /^\s*[+-]?\d+\s*$/;
 const FLOAT_PATTERN = /^\s*[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$/;
@@ -103,6 +111,7 @@ interface TopLevelParsed {
    * own (recursive) parse has fully succeeded. */
   cli: CliName | null;
   model: string | null;
+  effort: string | null;
   timeout: number;
   command: "run" | "review";
   rest: string[];
@@ -112,6 +121,7 @@ interface TopLevelParsed {
 function parseTopLevel(argv: string[]): TopLevelParsed {
   let cli: CliName | null = null;
   let model: string | null = null;
+  let effort: string | null = null;
   let timeout = DEFAULT_TIMEOUT;
   const extras: string[] = [];
   let i = 0;
@@ -151,6 +161,11 @@ function parseTopLevel(argv: string[]): TopLevelParsed {
       i += 1;
       continue;
     }
+    if (name === "--effort") {
+      effort = takeValue("--effort");
+      i += 1;
+      continue;
+    }
     if (name === "--timeout") {
       const value = takeValue("--timeout");
       if (!INT_PATTERN.test(value)) {
@@ -176,7 +191,7 @@ function parseTopLevel(argv: string[]): TopLevelParsed {
     if (command !== "run" && command !== "review") {
       throw new CliUsageError(`argument command: invalid choice: ${pyRepr(command)} (choose from 'run', 'review')`);
     }
-    return { cli, model, timeout, command, rest, extras };
+    return { cli, model, effort, timeout, command, rest, extras };
   }
 
   const missing: string[] = [];
@@ -194,12 +209,17 @@ interface RunParsed {
    * unrelated payloads (gates config there, expected_output here) and are
    * validated independently. */
   runbook: string | null;
+  /** Grader concurrency for this `run` invocation. Lives on the `run`
+   * subparser rather than the top level because `review` dispatches a
+   * single reviewer process and has nothing to bound. */
+  workers: number;
   extras: string[];
 }
 
 function parseRunArgs(rest: string[]): RunParsed {
   let regrade = false;
   let runbook: string | null = null;
+  let workers = DEFAULT_GRADE_WORKERS;
   const targets: string[] = [];
   const extras: string[] = [];
   let i = 0;
@@ -235,6 +255,15 @@ function parseRunArgs(rest: string[]): RunParsed {
       i += 1;
       continue;
     }
+    if (name === "--workers") {
+      const value = takeValue("--workers");
+      if (!INT_PATTERN.test(value)) {
+        throw new CliUsageError(`argument --workers: invalid int value: '${value}'`);
+      }
+      workers = Number(value);
+      i += 1;
+      continue;
+    }
     if (token.startsWith("-")) {
       extras.push(token);
       i += 1;
@@ -246,13 +275,14 @@ function parseRunArgs(rest: string[]): RunParsed {
   if (targets.length === 0) {
     throw new CliUsageError("the following arguments are required: targets");
   }
-  return { targets, regrade, runbook, extras };
+  return { targets, regrade, runbook, workers, extras };
 }
 
 interface ReviewParsed {
   iterationDir: string;
   runbook: string | null;
   minPassRate: number | null;
+  noRender: boolean;
   extras: string[];
 }
 
@@ -260,6 +290,7 @@ function parseReviewArgs(rest: string[]): ReviewParsed {
   let iterationDir: string | null = null;
   let runbook: string | null = null;
   let minPassRate: number | null = null;
+  let noRender = false;
   const extras: string[] = [];
   let i = 0;
 
@@ -298,6 +329,11 @@ function parseReviewArgs(rest: string[]): ReviewParsed {
       i += 1;
       continue;
     }
+    if (token === "--no-render") {
+      noRender = true;
+      i += 1;
+      continue;
+    }
     if (token.startsWith("-")) {
       extras.push(token);
       i += 1;
@@ -314,7 +350,7 @@ function parseReviewArgs(rest: string[]): ReviewParsed {
   if (iterationDir === null) {
     throw new CliUsageError("the following arguments are required: iteration_dir");
   }
-  return { iterationDir, runbook, minPassRate, extras };
+  return { iterationDir, runbook, minPassRate, noRender, extras };
 }
 
 // ---------------------------------------------------------------------------
@@ -387,10 +423,12 @@ export function createMain(deps: GradeResultUseCase): (argv: string[]) => Promis
       const args: RunArgs = {
         cli: top.cli,
         model: top.model,
+        effort: top.effort,
         timeout: top.timeout,
         targets: runArgs.targets,
         regrade: runArgs.regrade,
         runbook: runArgs.runbook,
+        workers: runArgs.workers,
       };
       return await deps.cmdRun(args);
     }
@@ -421,11 +459,36 @@ export function createMain(deps: GradeResultUseCase): (argv: string[]) => Promis
     const args: ReviewArgs = {
       cli: top.cli,
       model: top.model,
+      effort: top.effort,
       timeout: top.timeout,
       iterationDir: reviewArgs.iterationDir,
       runbook: reviewArgs.runbook,
       minPassRate: reviewArgs.minPassRate,
     };
-    return await deps.cmdReview(args);
+    const code = await deps.cmdReview(args);
+
+    // Auto-render report.html after the verdict: the pipeline carrier
+    // (run-runbook) always rendered mechanically, but the hand-driven
+    // choreography relied on a prose bullet and routinely skipped it.
+    // Best-effort by contract -- a render problem warns on stderr and never
+    // changes review's exit code, which run-runbook and agents gate on.
+    if (!reviewArgs.noRender) {
+      if (reviewArgs.runbook === null) {
+        console.error(`${PROG}: report.html not rendered -- review ran without --runbook, which render-report requires`);
+      } else {
+        try {
+          const renderCode = await deps.renderReport([
+            "--workspace-base", reviewArgs.iterationDir,
+            "--runbook", reviewArgs.runbook,
+          ]);
+          if (renderCode !== 0) {
+            console.error(`${PROG}: render-report exited ${renderCode}; report.html may be missing (verdict unchanged)`);
+          }
+        } catch (error) {
+          console.error(`${PROG}: render-report failed: ${error instanceof Error ? error.message : String(error)} (verdict unchanged)`);
+        }
+      }
+    }
+    return code;
   };
 }

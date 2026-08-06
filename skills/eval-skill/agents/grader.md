@@ -52,9 +52,7 @@ This is narrow: an intact transcript showing the executor ran to completion with
 For each expectation:
 
 1. **Search for evidence** in the transcript and outputs
-2. **Determine verdict**:
-   - **PASS**: Clear evidence the expectation is true AND the evidence reflects genuine task completion, not just surface-level compliance
-   - **FAIL**: No evidence, or evidence contradicts the expectation, or the evidence is superficial (e.g., correct filename but empty/wrong content)
+2. **Determine verdict** — PASS or FAIL per the Grading Criteria section below
 3. **Cite the evidence**: Quote the specific text or describe what you found
 
 ### Step 4: Extract and Verify Claims
@@ -218,17 +216,11 @@ Write a JSON file with this structure:
   - **text**: The original expectation text
   - **passed**: Boolean - true if expectation passes
   - **evidence**: Specific quote or description supporting the verdict
-- **summary**: Aggregate statistics
-  - **passed**: Count of passed expectations
-  - **failed**: Count of failed expectations
-  - **total**: Total expectations evaluated
-  - **pass_rate**: Fraction passed (0.0 to 1.0)
+- **summary**: Aggregate statistics — `passed`/`failed`/`total`/`pass_rate` exactly as in the example
 - **execution_metrics**: Copied from executor's metrics.json (if available)
   - **output_chars**: Total character count of output files (proxy for tokens)
   - **transcript_chars**: Character count of transcript
-- **timing**: Wall clock timing from timing.json (if available)
-  - **executor_duration_seconds**: Time spent in executor subagent
-  - **total_duration_seconds**: Total elapsed time for the run
+- **timing**: Wall clock timing copied from timing.json (if available)
 - **claims**: Extracted and verified claims from the output
   - **claim**: The statement being verified
   - **type**: "factual", "process", or "quality"

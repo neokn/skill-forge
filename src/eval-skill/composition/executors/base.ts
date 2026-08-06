@@ -26,12 +26,12 @@ export { iterStreamEvents, waitForExit };
 const baseService = createBaseService({ fs: nodeFileSystem, ids: cryptoIds, processRunner: bunProcessRunner });
 
 export function injectCandidateSkill<T>(
-  skillsRoot: string,
+  mountDirName: string,
   skillName: string,
   skillDescription: string,
-  fn: (cleanName: string) => Promise<T>,
+  fn: (cleanName: string, sandbox: string) => Promise<T>,
 ): Promise<T> {
-  return baseService.injectCandidateSkill(skillsRoot, skillName, skillDescription, fn);
+  return baseService.injectCandidateSkill(mountDirName, skillName, skillDescription, fn);
 }
 
 export function launch(cmd: string[], options?: LaunchOptions): LaunchedProcess {

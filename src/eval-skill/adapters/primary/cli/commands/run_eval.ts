@@ -489,7 +489,6 @@ export function createMain(deps: RunEvalUseCase): (argv: string[]) => Promise<nu
 
     const [name, originalDescription] = deps.parseSkillMd(skillPath);
     const description = args.description || originalDescription;
-    const projectRoot = deps.findProjectRoot(cli);
 
     if (args.verbose) {
       console.error(`Evaluating (${cli}): ${description}`);
@@ -513,7 +512,6 @@ export function createMain(deps: RunEvalUseCase): (argv: string[]) => Promise<nu
       description,
       numWorkers: args.numWorkers,
       timeout: args.timeout,
-      projectRoot,
       cli,
       runsPerQuery,
       triggerThreshold: args.triggerThreshold,

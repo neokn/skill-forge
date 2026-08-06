@@ -92,7 +92,6 @@ export interface TriggerDriver {
     skillName: string,
     skillDescription: string,
     timeout: number,
-    projectRoot: string,
     options?: { model?: string | null; effort?: string | null },
   ) => Promise<boolean>;
 }
@@ -103,7 +102,6 @@ export interface RunEvalOptions {
   description: string;
   numWorkers: number;
   timeout: number;
-  projectRoot: string;
   cli: CliNameLiteral;
   runsPerQuery?: number;
   triggerThreshold?: number;

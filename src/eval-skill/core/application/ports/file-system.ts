@@ -32,6 +32,10 @@ export interface FileSystemPort {
    * `generate_report.ts`'s `readFileSync(0, "utf-8")` for `--input -`. */
   readFileSync(path: string | number, encoding: "utf-8"): string;
   writeFileSync(path: string, data: string, encoding?: "utf-8"): void;
+  /** `fs.appendFileSync` — creates the file when missing. Used by
+   * `executeRun`'s `--stream` live event file, which grows one JSONL line
+   * per event while the CLI is still running. */
+  appendFileSync(path: string, data: string, encoding?: "utf-8"): void;
   mkdirSync(path: string, options?: { recursive?: boolean }): void;
   readdirSync(path: string): string[];
   readdirSync(path: string, options: { withFileTypes: true; recursive?: boolean }): DirentLike[];
@@ -45,8 +49,21 @@ export interface FileSystemPort {
    * to keep an entry, `false` to skip it — skipping a directory skips its
    * whole subtree); `run_behavioral.ts`'s sandbox-population copy uses it
    * to exclude every packaged per-platform binary except the current
-   * host's own. */
-  cpSync(src: string, dest: string, options?: { recursive?: boolean; dereference?: boolean; filter?: (src: string) => boolean }): void;
+   * host's own.
+   *
+   * `copyOnWrite` asks the filesystem for a reflink (APFS/btrfs/XFS clone)
+   * instead of duplicating bytes — a semantic request, not a node constant,
+   * so `core/**` stays free of `node:fs`. It DEGRADES SILENTLY to a normal
+   * copy where the filesystem can't clone, which is why it is safe to set
+   * unconditionally: the result is always an independent copy, and a write
+   * to either side never touches the other. On darwin/APFS `cpSync` already
+   * clones without it (measured: 20 copies of a 153MB tree cost 4MB of
+   * disk), so this mainly buys Linux the same behavior. */
+  cpSync(
+    src: string,
+    dest: string,
+    options?: { recursive?: boolean; dereference?: boolean; filter?: (src: string) => boolean; copyOnWrite?: boolean },
+  ): void;
   copyFileSync(src: string, dest: string): void;
   renameSync(oldPath: string, newPath: string): void;
   /** Absolute, symlink-resolved form of the path (`fs.realpathSync`). */

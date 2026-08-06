@@ -317,6 +317,10 @@ export interface RunBatchOptions {
   timeout: number;
   repoRoot: string;
   workers: number;
+  /** `--stream` passthrough to every executeRun (live per-run JSONL +
+   * labeled stderr summaries). Optional so pre-stream callers stay valid;
+   * absent means off. */
+  stream?: boolean;
 }
 
 export interface RunBatchSummary {
@@ -334,6 +338,8 @@ export interface RunCombosOptions {
   /** argv prefix from `selfInvocation()` — core stays free of
    * `process.`/`Bun.` globals, so the primary adapter supplies it. */
   selfCommand: readonly string[];
+  /** Same `--stream` passthrough RunBatchOptions carries. */
+  stream?: boolean;
 }
 
 /** slug "" (no matrix) -> the base directory itself, byte-compatible with

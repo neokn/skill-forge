@@ -85,8 +85,12 @@ export function createRunbookService(deps: RunbookServiceDeps): RunbookService {
     if (parsed["schema_version"] !== 2) {
       throw new Error(`runbook ${path}: schema_version must be 2 (got ${pyRepr(parsed["schema_version"] ?? null)})`);
     }
-    if (parsed["executor"] !== "cli") {
-      throw new Error(`runbook ${path}: executor must be 'cli' (got ${pyRepr(parsed["executor"] ?? null)})`);
+    // One accept-list with a single else-throw, deliberately: split into
+    // two reject-branches (one for bad strings, one for bad shapes) and a
+    // MISSING executor matches neither, silently becoming legal.
+    const executor = parsed["executor"];
+    if (typeof executor !== "string" || !EXECUTOR_ALLOWED.has(executor)) {
+      throw new Error(`runbook ${path}: executor must be 'cli' or 'subagent' (got ${pyRepr(executor ?? null)})`);
     }
 
     const matrix = parsed["matrix"];
@@ -100,6 +104,12 @@ export function createRunbookService(deps: RunbookServiceDeps): RunbookService {
   return { parseSkillMd, loadRunbook };
 }
 
+/** The two execution carriers a runbook may declare. `cli` is the hermetic
+ * headless-CLI path; `subagent` is the fast in-harness path a scaffolded
+ * runbook ships with, which quality-standards.md bars from closing a gate
+ * (same treatment as `runs_per_configuration: 1`). Validated but never
+ * normalized -- `loadRunbook` returns the parsed mapping verbatim. */
+const EXECUTOR_ALLOWED = new Set(["cli", "subagent"]);
 const MATRIX_ALLOWED_KEYS = new Set(["model", "effort", "cli"]);
 const MATRIX_ALLOWED_CLI = new Set(["claude", "codex"]);
 

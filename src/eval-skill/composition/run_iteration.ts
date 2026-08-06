@@ -1,26 +1,23 @@
 /** Composition root for `run_iteration.ts` -- the cross-module `deps`
  * singleton acceptance point of this refactor. Wires the real adapters
- * (`NodeFileSystem`, `node:fs`'s `cpSync` for the skills-as-run copy,
- * T2's `loadRunbook` via `composition/utils.ts`) into
+ * (`NodeFileSystem`, T2's `loadRunbook` via `composition/utils.ts`) into
  * `core/application/use-cases/run_iteration.ts` and re-exports the flat
  * module's exact public surface (Appendix A: `DEFAULT_WORKERS`,
  * `KNOWN_CONFIGURATIONS`, `UsageError`, `Combo`, `buildCombos`,
  * `buildAggregateCommand`, `ResolveConfigurationsOptions`,
- * `resolveConfigurations`, `snapshotSkills`, `RunQueueItem`, `buildQueue`,
+ * `resolveConfigurations`, `mintSandboxBase`, `RunQueueItem`, `buildQueue`,
  * `RunResult`, `progressLine`, `Pool`, `deps`, `RunBatchOptions`,
  * `RunBatchSummary`, `runBatch`, `comboWorkspace`, `RunCombosOptions`,
  * `runCombos`, `main` -- `main` assembled in the CLI-entry section below).
  *
  * **`deps` singleton contract**: `deps` below is THE one mutable object
- * instance -- same TWO property names (`copyTree`, `createPool`) and same
- * default bindings as the pre-migration flat script's own `export const
- * deps`, PLUS two ADDED properties (`fs`, `runBehavioralDeps`) the layered
- * use-case needs (the contract only requires existing properties survive
- * unchanged, not that no new ones are added).
- * This module IS the import path tests use, so
- * `ri.deps.copyTree = fake` / `ri.deps.createPool = fake` (as
- * `tests/run_iteration.test.ts` does directly, patching both in its
- * `afterEach`) is visible to every call below.
+ * instance. `createPool` keeps the pre-migration flat script's own name and
+ * default binding; `fs` and `runBehavioralDeps` are ADDED properties the
+ * layered use-case needs. (`copyTree` is gone with the as-run record it
+ * served -- the sandbox base is minted through `run_behavioral`'s own
+ * binding, which keeps the current platform's binary instead of dropping
+ * every one of them.) This module IS the import path tests use, so
+ * `ri.deps.createPool = fake` is visible to every call below.
  *
  * **Cross-module `deps` wiring (the acceptance core of this task)**: the
  * flat script imported `* as runBehavioral from "./run_behavioral"` and
@@ -41,26 +38,16 @@
  * read observes it, exactly like the pre-migration flat script's own
  * `runBehavioral.deps.executeRun(...)` call did.
  *
- * **Why `copyTree`'s real binding lives here, not in core**: it needs a
- * per-entry filter predicate (`__pycache__`/`*.pyc` skip) `FileSystemPort`'s
- * `cpSync` doesn't expose, and its underlying technology (`node:fs`) is
- * platform tech `core/**` is forbidden from touching (machine-enforced --
- * see `tests/architecture/dependency-rule.test.ts`'s Bun/process/node:*
- * guard). `createPool`, by contrast, is pure (no fs/process/Bun touch) and
- * lives in `core/domain/run_iteration.ts`; this file just spreads that
- * same function reference into the singleton as its default `createPool`
- * binding. */
+ * `createPool` is pure (no fs/process/Bun touch) and lives in
+ * `core/domain/run_iteration.ts`; this file just spreads that same function
+ * reference into the singleton as its default `createPool` binding. */
 
-import { cpSync } from "node:fs";
-import { basename } from "node:path";
 import { nodeFileSystem } from "../adapters/secondary/fs/node-file-system";
 import { createPool } from "../core/domain/run_iteration";
 import {
-  isPlatformBinaryPath,
   resolveConfigurations as coreResolveConfigurations,
   runBatch as coreRunBatch,
   runCombos as coreRunCombos,
-  snapshotSkills as coreSnapshotSkills,
   type RunIterationDeps,
   type RunIterationUseCase,
 } from "../core/application/use-cases/run_iteration";
@@ -71,42 +58,11 @@ import type {
   RunBatchSummary,
   RunCombosOptions,
 } from "../core/domain/run_iteration";
-import { deps as runBehavioralDeps } from "./run_behavioral";
+import { deps as runBehavioralDeps, mintSandboxBase as runBehavioralMintSandboxBase } from "./run_behavioral";
 import { loadRunbook } from "./utils";
 
 export * from "../core/domain/run_iteration";
 export { UsageError } from "../shared/errors";
-
-// ---------------------------------------------------------------------------
-// real `copyTree` binding -- moved verbatim from the pre-migration flat
-// script's own `realCopyTree` (behavior-pinned; do not "improve").
-
-/** Recursive copy skipping `__pycache__` directories and `*.pyc` files
- * (mirrors `shutil.ignore_patterns("__pycache__", "*.pyc")`), dereferencing
- * symlinks (mirrors `shutil.copytree`'s own default `symlinks=False`, which
- * follows a link and copies its target's content rather than the link
- * itself -- `cpSync` defaults the OTHER way, so `dereference: true` is
- * required here to match). The real (default) implementation of the
- * `deps.copyTree` seam.
- *
- * Task 6 addition (no longer verbatim from the pre-migration flat script):
- * also excludes every packaged per-platform binary
- * (`isPlatformBinaryPath`) -- a skills-as-run snapshot is provenance, not
- * runtime, so ALL of them are excluded regardless of the host platform
- * (`core/application/use-cases/run_iteration.ts`'s `snapshotSkills()`
- * hashes each excluded file into a `binaries.sha256` sidecar instead). */
-function realCopyTree(src: string, dest: string): void {
-  cpSync(src, dest, {
-    recursive: true,
-    dereference: true,
-    filter: (source) => {
-      const name = basename(source);
-      if (name === "__pycache__" || name.endsWith(".pyc")) return false;
-      if (isPlatformBinaryPath(source)) return false;
-      return true;
-    },
-  });
-}
 
 // ---------------------------------------------------------------------------
 // bound API -- exact original (zero-deps-parameter) signatures, closing
@@ -123,8 +79,17 @@ export function resolveConfigurations(
   return coreResolveConfigurations(deps, configurations, options);
 }
 
-export function snapshotSkills(workspace: string, configurationSkillDirs: Record<string, string | null>): void {
-  return coreSnapshotSkills(deps, workspace, configurationSkillDirs);
+/** Delegates to `composition/run_behavioral.ts`'s already-wired binding
+ * rather than re-binding the core function here: minting needs the host
+ * platform/arch (to keep the current platform's binary and drop the rest),
+ * and that `EnvironmentPort` lives on the run_behavioral deps singleton
+ * this module already holds a reference to. */
+export function mintSandboxBase(
+  workspace: string,
+  cli: string,
+  configurationSkillDirs: Record<string, string | null>,
+): void {
+  return runBehavioralMintSandboxBase(workspace, cli, configurationSkillDirs);
 }
 
 export function runBatch(runbook: Record<string, unknown>, options: RunBatchOptions): Promise<RunBatchSummary> {
@@ -147,7 +112,6 @@ export function runCombos(
  * `composition/run_behavioral.ts`'s own `deps` object, imported directly. */
 export const deps: RunIterationDeps = {
   fs: nodeFileSystem,
-  copyTree: realCopyTree,
   createPool,
   runBehavioralDeps,
 };
@@ -166,7 +130,7 @@ export const runIterationMainDeps: RunIterationUseCase = {
   loadRunbook,
   ensureWorkspace: (workspace) => deps.fs.mkdirSync(workspace, { recursive: true }),
   resolveConfigurations,
-  snapshotSkills,
+  mintSandboxBase,
   runBatch,
   runCombos,
 };

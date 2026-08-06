@@ -42,6 +42,7 @@ const SUBCOMMANDS: Record<string, () => Promise<SubcommandModule>> = {
   "init-runbook": () => import("./composition/init_runbook"),
   "run-eval": () => import("./composition/run_eval"),
   "run-iteration": () => import("./composition/run_iteration"),
+  "run-runbook": () => import("./composition/run_runbook"),
   "run-behavioral": () => import("./composition/run_behavioral"),
   "grade-result": () => import("./composition/grade_result"),
   "aggregate-benchmark": () => import("./composition/aggregate_benchmark"),

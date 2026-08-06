@@ -1,6 +1,6 @@
 /** Use-case: `run_iteration`'s fs-touching orchestration --
- * configuration -> skill_dir resolution (`resolveConfigurations`), the
- * skills-as-run snapshot (`snapshotSkills`), per-run execution wired
+ * configuration -> skill_dir resolution (`resolveConfigurations`), per-run
+ * execution wired
  * through `run_behavioral`'s own `deps` singleton (`runBatch`), and the
  * per-combo scheduling loop (`runCombos`). Ported from the flat
  * `run_iteration.ts` (behavior-pinned; do not "improve"), rewired so this
@@ -26,14 +26,13 @@
  * use-case only ever imported a reference to that object, never the module
  * namespace itself.
  *
- * **This module's OWN `deps` (`copyTree`, `createPool`)**: mirrors this
- * port's established convention (`run_behavioral.ts`) for the two side
- * effects that have no plain-file-I/O or frozen-contract escape hatch --
- * `copyTree` (pytest's `shutil.copytree`, used by `snapshotSkills`) and
- * `createPool` (pytest's `concurrent.futures.ThreadPoolExecutor`, this
- * port's bounded-concurrency equivalent -- see `createPool`'s own doc
- * comment in `core/domain/run_iteration.ts`). Both are read late-bound off
- * the `deps` parameter, same as every other seam in this port. */
+ * **This module's OWN `deps` (`createPool`)**: mirrors this port's
+ * established convention (`run_behavioral.ts`) for the one side effect that
+ * has no plain-file-I/O or frozen-contract escape hatch -- pytest's
+ * `concurrent.futures.ThreadPoolExecutor`, this port's bounded-concurrency
+ * equivalent (see `createPool`'s own doc comment in
+ * `core/domain/run_iteration.ts`). Read late-bound off the `deps`
+ * parameter, same as every other seam in this port. */
 
 import { basename, dirname, join } from "node:path";
 import { UsageError } from "../../../shared/errors";
@@ -88,12 +87,6 @@ export function isPlatformBinaryPath(absPath: string): boolean {
 
 export interface RunIterationDeps {
   fs: FileSystemPort;
-  /** `shutil.copytree`-equivalent (recursive copy, dereferencing symlinks,
-   * skipping `__pycache__`/`*.pyc`) -- not routed through `FileSystemPort`
-   * because it needs a per-entry filter predicate the port's `cpSync`
-   * doesn't expose; `composition/run_iteration.ts` binds the real
-   * (`node:fs`-backed) implementation. */
-  copyTree: (src: string, dest: string) => void;
   /** This port's `concurrent.futures.ThreadPoolExecutor` stand-in -- pure,
    * default-bound straight from `core/domain/run_iteration.ts`'s
    * `createPool`. */
@@ -190,103 +183,6 @@ export function resolveConfigurations(
 }
 
 // ---------------------------------------------------------------------------
-// skills-as-run/ -- the as-run skill record. input-hashes.sha256 can PROVE a
-// mounted skill drifted mid-iteration but cannot reconstruct the version
-// that actually ran (the sandbox copy dies with the sandbox, and copyBack
-// deliberately skips the mount tree). This snapshot is the content
-// complement: written mechanically into every workspace before its first
-// run, so the record exists whether or not the choreography remembered it.
-// Port of `snapshot_skills`.
-
-/** Every packaged per-platform binary under `skillDir`, at any
- * depth, as absolute paths sorted for deterministic sidecar order. A
- * snapshot is provenance, not runtime, so ALL of them are excluded from
- * the copy -- unlike `run_behavioral.ts`'s sandbox mount, which keeps the
- * current host's own binary so a mounted skill stays runnable there. */
-function findPlatformBinaries(fs: Pick<FileSystemPort, "statSync" | "readdirSync">, skillDir: string): string[] {
-  if (!isDir(fs, skillDir)) return [];
-  const out: string[] = [];
-  for (const entry of fs.readdirSync(skillDir, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const parentPath = (entry as unknown as { parentPath?: string; path?: string }).parentPath ?? (entry as unknown as { path?: string }).path ?? skillDir;
-    const absPath = join(parentPath, entry.name);
-    if (isPlatformBinaryPath(absPath)) out.push(absPath);
-  }
-  return out.sort();
-}
-
-/** Writes `<dest>/binaries.sha256` (`shasum -a 256` format: one
- * `"<64-hex-sha256>  <relpath>\n"` line per excluded binary, two spaces,
- * POSIX-relative to `skillDir`) -- but ONLY when `platformBinaries` is
- * non-empty; a skill with no per-platform binaries at all leaves no
- * sidecar. Uses the fs port's SYNC hasher (`sha256FileSync`), not the
- * streamed async `sha256File`: `snapshotSkills()`'s write-once/failed-copy
- * contract requires a synchronous throw all the way to ITS OWN caller (see
- * "failed copy leaves no partial snapshot" in the test suite), which an
- * `async` function could never satisfy -- a throw inside one always
- * becomes a rejected Promise, even before any `await`. */
-function writeBinariesSidecar(
-  fs: Pick<FileSystemPort, "sha256FileSync" | "writeFileSync">,
-  skillDir: string,
-  dest: string,
-  platformBinaries: string[],
-): void {
-  if (platformBinaries.length === 0) return;
-  const lines = platformBinaries.map((absPath) => `${fs.sha256FileSync(absPath)}  ${toPosixRelative(skillDir, absPath)}\n`);
-  fs.writeFileSync(join(dest, "binaries.sha256"), lines.join(""), "utf-8");
-}
-
-/** Copy every mounted skill directory to
- * `<workspace>/skills-as-run/<configuration>/<skill-dir-name>/`. Keyed by
- * configuration, not just skill name, because old_skill and new_skill
- * usually share a basename. Write-once, same principle as
- * `writeEvalMetadata()`: an existing snapshot is never overwritten -- a
- * mid-iteration edit must not retroactively rewrite the as-run record.
- * Baseline configurations (skill_dir null) leave no trace.
- *
- * Every packaged per-platform binary (`copyTree()`'s own,
- * composition-bound filter excludes them from the copy -- see
- * `composition/run_iteration.ts`'s `realCopyTree`) is replaced by a
- * `binaries.sha256` sidecar recording each excluded file's hash -- the
- * as-run record's one deliberate exception to "the copy IS the record": a
- * binary's PROVENANCE matters here, not megabytes of platform-specific
- * machine code the snapshot has no use for. */
-export function snapshotSkills(
-  deps: Pick<RunIterationDeps, "fs" | "copyTree">,
-  workspace: string,
-  configurationSkillDirs: Record<string, string | null>,
-): void {
-  for (const configuration of Object.keys(configurationSkillDirs).sort()) {
-    const skillDir = configurationSkillDirs[configuration];
-    if (skillDir === null || skillDir === undefined) continue;
-
-    const dest = join(workspace, "skills-as-run", configuration, basename(skillDir));
-    if (deps.fs.existsSync(dest)) continue;
-    deps.fs.mkdirSync(dirname(dest), { recursive: true });
-
-    // Stage into a .tmp sibling, then rename into place: dest either exists
-    // complete or not at all. An in-process failure cleans the staging dir
-    // up; a hard kill (SIGKILL, power loss) can only ever leak the .tmp --
-    // cleared and redone here on the next invocation -- so the write-once
-    // check above can never pin a truncated record.
-    const staging = `${dest}.tmp`;
-    rmtreeIgnoreErrors(deps.fs, staging);
-    try {
-      deps.copyTree(skillDir, staging);
-      writeBinariesSidecar(deps.fs, skillDir, staging, findPlatformBinaries(deps.fs, skillDir));
-      deps.fs.renameSync(staging, dest);
-    } catch (err) {
-      rmtreeIgnoreErrors(deps.fs, staging);
-      if (deps.fs.existsSync(dest)) continue; // lost a benign rename race to a concurrent invocation
-      // Wrapped so main() keeps the documented 0/2 exit-code contract
-      // instead of leaking a bare stack trace.
-      const message = err instanceof Error ? err.message : String(err);
-      throw new UsageError(`failed to snapshot skill for configuration '${configuration}' into ${dest}: ${message}`);
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
 // sequential eval_metadata.json pre-write, once per eval, before the pool
 // starts (avoids the concurrent-first-write race). Port of
 // `_write_all_eval_metadata`.
@@ -313,6 +209,7 @@ interface ExecuteContext {
   effort: string | null;
   timeout: number;
   repoRoot: string;
+  stream: boolean;
 }
 
 /** Port of `_execute_one`. Everything -- including the
@@ -351,6 +248,7 @@ async function executeOne(
       effort: ctx.effort,
       timeout: ctx.timeout,
       repoRoot: ctx.repoRoot,
+      stream: ctx.stream,
     });
     return result;
   } catch (err) {
@@ -382,13 +280,13 @@ export async function runBatch(
   runbook: Record<string, unknown>,
   options: RunBatchOptions,
 ): Promise<RunBatchSummary> {
-  const { cli, workspace, configurationSkillDirs, model, effort, timeout, repoRoot, workers } = options;
+  const { cli, workspace, configurationSkillDirs, model, effort, timeout, repoRoot, workers, stream = false } = options;
   const queue = buildQueue(runbook);
 
   writeAllEvalMetadata(deps, workspace, runbook);
 
   const pool = deps.createPool(workers);
-  const ctx: ExecuteContext = { cli, workspace, configurationSkillDirs, model, effort, timeout, repoRoot };
+  const ctx: ExecuteContext = { cli, workspace, configurationSkillDirs, model, effort, timeout, repoRoot, stream };
 
   const pending = queue.map((item) => ({ item, promise: pool.run(() => timedExecuteOne(deps, item, ctx)) }));
 
@@ -434,7 +332,7 @@ export async function runCombos(
   combos: Combo[],
   options: RunCombosOptions,
 ): Promise<Record<string, unknown>[]> {
-  const { cli, workspaceBase, configurationSkillDirs, timeout, repoRoot, workers, selfCommand } = options;
+  const { cli, workspaceBase, configurationSkillDirs, timeout, repoRoot, workers, selfCommand, stream = false } = options;
   const results: Record<string, unknown>[] = [];
   for (const combo of combos) {
     const workspace = comboWorkspace(workspaceBase, combo.slug);
@@ -448,6 +346,7 @@ export async function runCombos(
       timeout,
       repoRoot,
       workers,
+      stream,
     });
     results.push({
       model: combo.model,
@@ -472,13 +371,17 @@ export interface RunIterationUseCase {
    * `composition/utils.ts` -- reused, not re-bound here. */
   loadRunbook(path: string): Record<string, unknown>;
   /** `mkdirSync(workspace, {recursive: true})` -- the one raw fs touch
-   * `main()` itself made in the flat script, ahead of `snapshotSkills()`
+   * `main()` itself made in the flat script, ahead of the base mint
    * (both the single-workspace and per-combo-workspace branches). Primary
    * adapters never touch fs directly (dependency-rule table), so this is
    * exposed as its own tiny use-case member rather than inlined. */
   ensureWorkspace(workspace: string): void;
   resolveConfigurations(configurations: string[], options: ResolveConfigurationsOptions): Record<string, string | null>;
-  snapshotSkills(workspace: string, configurationSkillDirs: Record<string, string | null>): void;
+  /** Mint one runnable sandbox base per configuration into `workspace`
+   * before the first run -- see `run_behavioral.ts`'s `mintSandboxBase`.
+   * Replaces the as-run record this used to write: the base IS the as-run
+   * content, and unlike the record it is directly runnable. */
+  mintSandboxBase(workspace: string, cli: string, configurationSkillDirs: Record<string, string | null>): void;
   runBatch(runbook: Record<string, unknown>, options: RunBatchOptions): Promise<RunBatchSummary>;
   runCombos(runbook: Record<string, unknown>, combos: Combo[], options: RunCombosOptions): Promise<Record<string, unknown>[]>;
 }

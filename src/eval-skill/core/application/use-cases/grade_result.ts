@@ -41,12 +41,15 @@
  * the singleton object literal actually lives (its defaults touch platform
  * tech: process spawn, executors, fs). */
 
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import type { DirentLike, FileSystemPort } from "../ports/file-system";
+import type { EnvironmentPort } from "../ports/environment";
 import type { CollectEventsOptions } from "../services/executors/base";
 import { FIXTURE_EXERCISE_DIRNAME } from "../../domain/run_behavioral";
+import type { Pool } from "../../domain/run_iteration";
 import { pyRepr } from "../../../shared/py";
 import {
+  DEFAULT_GRADE_WORKERS,
   GRADER_PROMPT_TEMPLATE,
   REVIEW_PROMPT_TEMPLATE,
   isNodeFsError,
@@ -60,8 +63,12 @@ import {
   findExpectedOutput,
   resolvePrimaryConfig,
   runbookLang,
+  skillOverfitCheck,
   finalText,
   gradingCommand,
+  runbookGrader,
+  type OverfitCheckResult,
+  type RunbookGrader,
   validateExpectedOutputComparison,
   validateGrading,
   type DispatchResult,
@@ -79,6 +86,12 @@ import {
 // own equivalent seams.
 
 export interface GradeResultDeps {
+  /** ADDED (followups spec §8-2): cwd for resolving the runbook's
+   * `target_skill` (a repo-relative path, per the documented "run from the
+   * repo root" convention) when `cmdReview` reads the skill text for the
+   * mechanical overfit check. Best-effort -- an unresolvable skill makes
+   * the check report `checked: false`, never an error. */
+  env: Pick<EnvironmentPort, "currentWorkingDirectory">;
   getExecutor: (name: string) => { processEnv(): Record<string, string> | undefined };
   collectEvents: (
     cmd: string[],
@@ -97,6 +110,12 @@ export interface GradeResultDeps {
    * failures handled leniently rather than propagated (see that
    * function's own doc comment). */
   loadRunbook: (path: string) => Record<string, unknown>;
+  /** Bounded-concurrency factory for `cmdRun`'s grading loop, injected
+   * rather than imported so a test can observe the worker count the way
+   * `run_iteration`'s own `createPool` spy does. Composition binds
+   * `run_iteration`'s pure `createPool`; there is one implementation, not
+   * a second copy. */
+  createPool: (maxWorkers: number) => Pool;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,9 +193,10 @@ export async function dispatch(
   cwd: string,
   timeout: number,
   model: string | null,
+  effort: string | null = null,
 ): Promise<DispatchResult> {
   const driver = deps.getExecutor(cliName);
-  const [cmd, inputText] = gradingCommand(cliName, prompt, model);
+  const [cmd, inputText] = gradingCommand(cliName, prompt, model, effort);
   const [events, durationMs, exitCode] = await deps.collectEvents(cmd, cwd, timeout, {
     env: driver.processEnv(),
     inputText,
@@ -230,15 +250,19 @@ export function nearestEvalMetadata(deps: Pick<GradeResultDeps, "fs">, runDir: s
   return null;
 }
 
-/** All run-N directories under root, excluding four snapshot/record trees
+/** All run-N directories under root, excluding five snapshot/record trees
  * that can legitimately carry run-* directories of their own without any of
  * them being a gradeable run of THIS workspace: quarantined harness
- * failures, skills-as-run/ snapshots, outputs/_workdir/ stray sweeps (an
- * executor's own nested eval workspace — e.g. an agent-under-test running a
- * fixture benchmark inside its sandbox — rides back there wholesale), and
- * fixture-exercises/ snapshots (evidence of a fixture exercise copied into
- * a real iteration workspace; see FIXTURE_EXERCISE_DIRNAME). Port of
- * `find_run_dirs`. */
+ * failures, sandbox-base/ execution snapshots, skills-as-run/ snapshots,
+ * outputs/_workdir/ stray sweeps (an executor's own nested eval workspace —
+ * e.g. an agent-under-test running a fixture benchmark inside its sandbox —
+ * rides back there wholesale), and fixture-exercises/ snapshots (evidence of
+ * a fixture exercise copied into a real iteration workspace; see
+ * FIXTURE_EXERCISE_DIRNAME). Port of `find_run_dirs`.
+ *
+ * `skills-as-run` stays in the list even though `sandbox-base` supersedes it:
+ * iterations recorded before the switch still carry those trees, and dropping
+ * the entry would retroactively turn their contents into gradeable runs. */
 export function findRunDirs(deps: Pick<GradeResultDeps, "fs">, root: string): string[] {
   const rootBasename = basename(root);
   if (rootBasename.startsWith("run-") && isDir(deps.fs, root)) {
@@ -249,6 +273,7 @@ export function findRunDirs(deps: Pick<GradeResultDeps, "fs">, root: string): st
     const parts = pathParts(d);
     return (
       !parts.includes("harness-failures") &&
+      !parts.includes("sandbox-base") &&
       !parts.includes("skills-as-run") &&
       !parts.includes("_workdir") &&
       !parts.includes(FIXTURE_EXERCISE_DIRNAME)
@@ -304,6 +329,37 @@ function resolveRunbookLang(
   }
 }
 
+/** Resolve the effective grader model/effort: an explicit `--model`/
+ * `--effort` always wins (quality-standards E11's override case), resolved
+ * independently per key -- one can come from the flag while the other falls
+ * back to the runbook. Otherwise falls back to the runbook's declarative
+ * `grader` field, with the SAME silent-degrade contract as
+ * `resolveRunbookLang` above -- a broken runbook must never newly fail a run
+ * that graded fine before this field existed. */
+function resolveGrader(
+  deps: Pick<GradeResultDeps, "loadRunbook">,
+  explicitModel: string | null,
+  explicitEffort: string | null,
+  runbookPath: string | null | undefined,
+): RunbookGrader {
+  if (explicitModel !== null && explicitEffort !== null) {
+    return { model: explicitModel, effort: explicitEffort };
+  }
+  let declared: RunbookGrader = { model: null, effort: null };
+  if (runbookPath) {
+    try {
+      declared = runbookGrader(deps.loadRunbook(runbookPath));
+    } catch {
+      // broken/unreadable runbook: degrade to "no declared grader", same as
+      // resolveRunbookLang/resolveExpectedOutput above
+    }
+  }
+  return {
+    model: explicitModel !== null ? explicitModel : declared.model,
+    effort: explicitEffort !== null ? explicitEffort : declared.effort,
+  };
+}
+
 /** Grade one run dir. Returns [state, detail]. Port of `grade_run`. */
 export async function gradeRun(deps: GradeResultDeps, runDir: string, args: RunArgs): Promise<[GradeState, string]> {
   const gradingPath = join(runDir, "grading.json");
@@ -327,13 +383,14 @@ export async function gradeRun(deps: GradeResultDeps, runDir: string, args: RunA
   const evalName = typeof metadata["eval_name"] === "string" ? metadata["eval_name"] : "";
   const expectedOutput = resolveExpectedOutput(deps, args.runbook, evalName);
   const lang = resolveRunbookLang(deps, args.runbook);
+  const grader = resolveGrader(deps, args.model, args.effort ?? null, args.runbook);
   const prompt = GRADER_PROMPT_TEMPLATE(
     fixtures.length > 0 ? fixtures.join(", ") : "(none)",
     expectations.map((text) => `- ${text}`).join("\n"),
     expectedOutput,
     lang,
   );
-  const [parsed, durationMs, error] = await dispatch(deps, args.cli, prompt, runDir, args.timeout, args.model);
+  const [parsed, durationMs, error] = await dispatch(deps, args.cli, prompt, runDir, args.timeout, grader.model, grader.effort);
   if (error !== null) {
     return ["harness_failure", error];
   }
@@ -353,7 +410,7 @@ export async function gradeRun(deps: GradeResultDeps, runDir: string, args: RunA
     }
   }
 
-  grading!["grader"] = { cli: args.cli, model: args.model, duration_ms: durationMs };
+  grading!["grader"] = { cli: args.cli, model: grader.model, effort: grader.effort, duration_ms: durationMs };
 
   // Additive, always LAST (Pipeline changes item 2): only even inspected
   // when the eval itself defines expected_output -- gated on `expectedOutput`
@@ -392,13 +449,26 @@ export async function cmdRun(deps: GradeResultDeps, args: RunArgs): Promise<numb
     return 2;
   }
 
-  let failures = 0;
   const tagFor: Record<GradeState, string> = { graded: "OK", skipped: "SKIP", harness_failure: "HARNESS-FAILURE" };
-  for (const runDir of runDirs) {
-    const [state, detail] = await gradeRun(deps, runDir, args);
-    console.log(`[${tagFor[state]}] ${runDir}: ${detail}`);
-    if (state === "harness_failure") failures += 1;
-  }
+  // Every run's grader is an independent process writing its own
+  // grading.json, so nothing here is order-dependent -- the loop was
+  // serial only because nothing forced it not to be. Two properties the
+  // pool must not cost us, split exactly the way run_iteration splits
+  // them: progress prints in COMPLETION order (a finished grader reports
+  // the moment it finishes, so a long run never withholds a short one's
+  // line), while the failure tally folds over the settled array in QUEUE
+  // order, where it cannot race.
+  const pool = deps.createPool(args.workers ?? DEFAULT_GRADE_WORKERS);
+  const states = await Promise.all(
+    runDirs.map((runDir) =>
+      pool.run(async () => {
+        const [state, detail] = await gradeRun(deps, runDir, args);
+        console.log(`[${tagFor[state]}] ${runDir}: ${detail}`);
+        return state;
+      }),
+    ),
+  );
+  const failures = states.filter((state) => state === "harness_failure").length;
   if (failures > 0) {
     console.error(
       `\n${failures} run(s) hit harness failures — repair and re-run; ` +
@@ -413,6 +483,39 @@ export async function cmdRun(deps: GradeResultDeps, args: RunArgs): Promise<numb
 // review: gates + improvement suggestions
 
 /** Port of `cmd_review`. */
+/** Assemble the §8-2 mechanical overfit check's inputs from the loaded
+ * runbook: eval prompts straight from `evals[]`, skill text from
+ * `<cwd>/<target_skill>/SKILL.md`. Every missing piece degrades to "nothing
+ * to check" (`checked: false`) -- the check is evidence for the reviewer,
+ * never a reason a review run can fail. */
+function runOverfitCheck(deps: Pick<GradeResultDeps, "fs" | "env">, runbook: Record<string, unknown>): OverfitCheckResult {
+  const rawEvals = runbook["evals"];
+  const evals = Array.isArray(rawEvals)
+    ? rawEvals
+        .filter(isPlainObject)
+        .map((e) => ({
+          eval_name: pyStr(e["eval_name"] ?? e["id"] ?? ""),
+          prompt: typeof e["prompt"] === "string" ? e["prompt"] : "",
+        }))
+        .filter((e) => e.prompt !== "")
+    : [];
+
+  let skillText = "";
+  const targetSkill = runbook["target_skill"];
+  if (typeof targetSkill === "string" && targetSkill.trim() !== "") {
+    const skillRoot = isAbsolute(targetSkill) ? targetSkill : join(deps.env.currentWorkingDirectory(), targetSkill);
+    const skillMd = join(skillRoot, "SKILL.md");
+    if (isFile(deps.fs, skillMd)) {
+      try {
+        skillText = deps.fs.readFileSync(skillMd, "utf-8");
+      } catch {
+        skillText = "";
+      }
+    }
+  }
+  return skillOverfitCheck(skillText, evals);
+}
+
 export async function cmdReview(deps: GradeResultDeps, args: ReviewArgs): Promise<number> {
   const iterationDir = args.iterationDir;
   const benchmarkPath = join(iterationDir, "benchmark.json");
@@ -430,6 +533,8 @@ export async function cmdReview(deps: GradeResultDeps, args: ReviewArgs): Promis
 
   let gatesConfig: Record<string, unknown> = {};
   let reviewLang: string | null = null;
+  let declaredGrader: RunbookGrader = { model: null, effort: null };
+  let overfitCheck: OverfitCheckResult = skillOverfitCheck("", []);
   if (args.runbook) {
     let runbook: Record<string, unknown>;
     try {
@@ -450,16 +555,26 @@ export async function cmdReview(deps: GradeResultDeps, args: ReviewArgs): Promis
       if (isNodeFsError(err)) {
         throw err;
       }
-      console.error("ERROR: runbook must use schema_version: 2 and executor: cli");
+      console.error("ERROR: runbook must use schema_version: 2 and executor: cli or subagent");
       return 2;
     }
     const rawGates = runbook["gates"];
     gatesConfig = isPyTruthy(rawGates) && isPlainObject(rawGates) ? rawGates : {};
     reviewLang = runbookLang(runbook);
+    declaredGrader = runbookGrader(runbook);
+    overfitCheck = runOverfitCheck(deps, runbook);
   }
   if (args.minPassRate !== null) {
     gatesConfig = { ...gatesConfig, min_pass_rate: args.minPassRate };
   }
+  // Explicit --model/--effort always win (E11 override case), resolved
+  // independently per key -- same precedence as --min-pass-rate overriding
+  // gates.min_pass_rate above.
+  const explicitEffort = args.effort ?? null;
+  const grader: RunbookGrader = {
+    model: args.model !== null ? args.model : declaredGrader.model,
+    effort: explicitEffort !== null ? explicitEffort : declaredGrader.effort,
+  };
 
   const [verdict, gates] = computeGates(benchmark, gatesConfig);
   const runSummary = isPlainObject(benchmark["run_summary"]) ? benchmark["run_summary"] : {};
@@ -477,9 +592,13 @@ export async function cmdReview(deps: GradeResultDeps, args: ReviewArgs): Promis
     summary: JSON.stringify(runSummary, null, 2),
     failures: failures.length > 0 ? JSON.stringify(failures, null, 2) : "(none)",
     analysis: JSON.stringify(isPlainObject(benchmark["analysis"]) ? benchmark["analysis"] : {}, null, 2),
+    // Only a non-empty flag list is worth the analyst's attention -- a clean
+    // or unchecked result adds nothing to diagnose (review.json records it
+    // either way).
+    overfit: overfitCheck.flagged.length > 0 ? JSON.stringify(overfitCheck, null, 2) : null,
     lang: reviewLang,
   });
-  const [parsed, durationMs, error] = await dispatch(deps, args.cli, prompt, iterationDir, args.timeout, args.model);
+  const [parsed, durationMs, error] = await dispatch(deps, args.cli, prompt, iterationDir, args.timeout, grader.model, grader.effort);
   let suggestions: Record<string, unknown>[] = [];
   let assessment: unknown = "";
   let reviewerError: string | null = null;
@@ -503,7 +622,8 @@ export async function cmdReview(deps: GradeResultDeps, args: ReviewArgs): Promis
     gates,
     assessment,
     suggestions,
-    reviewer: { cli: args.cli, model: args.model, duration_ms: durationMs, error: reviewerError },
+    overfit_check: overfitCheck,
+    reviewer: { cli: args.cli, model: grader.model, effort: grader.effort, duration_ms: durationMs, error: reviewerError },
   };
   deps.fs.writeFileSync(join(iterationDir, "review.json"), `${JSON.stringify(review, null, 2)}\n`, "utf-8");
 
@@ -523,6 +643,18 @@ export async function cmdReview(deps: GradeResultDeps, args: ReviewArgs): Promis
   }
   if (isPyTruthy(assessment)) {
     lines.push("", "## Assessment", "", pyStr(assessment));
+  }
+  if (overfitCheck.flagged.length > 0) {
+    lines.push(
+      "",
+      "## Skill-overfit check (mechanical n-gram overlap — report-only, human decides)",
+      "",
+      `Skill text shares ≥${overfitCheck.threshold * 100}% of ${overfitCheck.ngram_size}-word n-grams with these eval prompts:`,
+      "",
+    );
+    for (const flag of overfitCheck.flagged) {
+      lines.push(`- **${flag.eval_name}** (overlap ${flag.overlap}): e.g. ${flag.shared_ngram_samples.map((s) => `"${s}"`).join(", ")}`);
+    }
   }
   if (suggestions.length > 0) {
     lines.push("", "## Improvement suggestions (hypotheses — validate in a new iteration)", "");
@@ -555,4 +687,10 @@ export async function cmdReview(deps: GradeResultDeps, args: ReviewArgs): Promis
 export interface GradeResultUseCase {
   cmdRun(args: RunArgs): Promise<number>;
   cmdReview(args: ReviewArgs): Promise<number>;
+  /** The render-report step `review` chains automatically after its verdict
+   * (same argv contract as `render_report`'s `main`). Injected rather than
+   * imported so the adapter stays free of sibling-command wiring; suppressed
+   * by `review --no-render`. Best-effort by contract: the caller warns on a
+   * non-zero exit and never lets it change review's own exit code. */
+  renderReport(argv: string[]): Promise<number>;
 }

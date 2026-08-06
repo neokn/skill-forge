@@ -51,13 +51,18 @@
 import { basename, dirname, join, sep } from "node:path";
 import type { EnvironmentPort } from "../ports/environment";
 import type { FileSystemPort } from "../ports/file-system";
-import { FileNotFoundError } from "../../../shared/errors";
+import type { IdsPort } from "../ports/ids";
+import type { ProcessSignalsPort } from "../ports/process-signals";
+import { FileNotFoundError, UsageError } from "../../../shared/errors";
 import {
+  BASELINE_CONFIGURATION,
   buildPrompt,
   buildTiming,
   deriveMetricsClaude,
   deriveMetricsCodex,
   eventsToJsonl,
+  eventSummary,
+  MOUNT_DIR_NAMES,
   mountDirName,
   toPosixRelative,
   validateFixturePath,
@@ -86,6 +91,15 @@ export interface RunBehavioralDeps {
    * 6 addition) are the same purity guard applied to `mountSkill()`'s
    * current-host-binary detection. */
   env: Pick<EnvironmentPort, "currentWorkingDirectory" | "platform" | "arch">;
+  /** ADDED (followups spec §6): collision-avoidance suffix for the sandbox
+   * skill mount's `<skill>-<8hex>` rename -- same port Tier 1's
+   * `injectCandidateSkill` already uses for the same purpose. */
+  ids: Pick<IdsPort, "shortHexId">;
+  /** ADDED (followups spec §1): terminating-signal cleanup for the live
+   * sandbox -- registered right after mkdtemp, released once the normal
+   * finally-path cleanup has run. The adapter guarantees a single process
+   * listener per signal and a non-zero exit after cleanup. */
+  signals: Pick<ProcessSignalsPort, "onTerminate">;
   /** ADDED (Critical-1 fix-wave addition): the parent process's own
    * environment-variable snapshot -- `ProcessRunnerPort.currentEnvironment()`
    * (see that port's doc comment for why environment *variables* live there
@@ -103,7 +117,7 @@ export interface RunBehavioralDeps {
     cmd: string[],
     cwd: string,
     timeout: number,
-    options?: { env?: Record<string, string>; inputText?: string },
+    options?: { env?: Record<string, string>; inputText?: string; onEvent?: (event: unknown) => void },
   ) => Promise<[events: unknown[], durationMs: number, exitCode: number | null]>;
   mkdtemp: (prefix: string) => string;
   rmtree: (path: string) => void;
@@ -115,6 +129,12 @@ export interface RunBehavioralDeps {
 }
 
 const SANDBOX_PREFIX = "skf-";
+
+/** Workspace-relative directory holding one runnable sandbox base per
+ * configuration. Also a reserved name in grading discovery's skip list --
+ * a base can legitimately contain `run-*` paths of a mounted skill's own,
+ * and none of them are gradeable runs of this workspace. */
+export const SANDBOX_BASE_DIRNAME = "sandbox-base";
 // Backoff delays for the sandbox-removal retry helper: 1 initial attempt
 // plus one retry after each of these delays (4 tries total). Windows can
 // hold a brief file-lock on a just-closed process's temp files, so a bare
@@ -261,7 +281,7 @@ export function copyFixtures(deps: Pick<RunBehavioralDeps, "fs">, files: string[
  * presence of skills/<name> inside it is the only difference -- so
  * downstream copyBack's stray detection doesn't need to special-case
  * baseline vs. with-skill runs. */
-export function mountSkill(deps: Pick<RunBehavioralDeps, "fs" | "env">, sandbox: string, cli: string, skillDir: string | null): void {
+export function mountSkill(deps: Pick<RunBehavioralDeps, "fs" | "env" | "ids">, sandbox: string, cli: string, skillDir: string | null): void {
   const root = join(sandbox, mountDirName(cli));
   if (skillDir === null) {
     deps.fs.mkdirSync(root, { recursive: true });
@@ -270,6 +290,15 @@ export function mountSkill(deps: Pick<RunBehavioralDeps, "fs" | "env">, sandbox:
   const skillsDir = join(root, "skills");
   deps.fs.mkdirSync(skillsDir, { recursive: true });
   const currentPlatformId = currentPlatformBinaryId(deps.env.platform(), deps.env.arch());
+  // <skill>-<8hex> rename (followups spec §6, design §3/§5): the sandboxed
+  // CLI also reads the USER's global skill roots, and safe-mode covers only
+  // the baseline arm -- a global skill sharing the candidate's name could
+  // silently shadow the mount. The suffix makes the mount collision-free
+  // AND turns its appearance in a transcript into positive invocation
+  // evidence. Frontmatter `name:` is rewritten to match because discovery
+  // keys off frontmatter, not the directory basename.
+  const mountedName = `${basename(skillDir)}-${deps.ids.shortHexId()}`;
+  const mountPoint = join(skillsDir, mountedName);
   // dereference: true matches Python's shutil.copytree(symlinks=False)
   // default -- a symlink inside the skill dir is copied as the FILE it
   // points to, not as a link (Node's cpSync otherwise preserves symlinks,
@@ -279,28 +308,146 @@ export function mountSkill(deps: Pick<RunBehavioralDeps, "fs" | "env">, sandbox:
   // writeHarnessFailure, quarantinePartialRunDir). filter (Task 6
   // addition): excludes every packaged per-platform binary except the
   // CURRENT host's own -- see `isOffPlatformBinary`'s doc comment.
-  deps.fs.cpSync(skillDir, join(skillsDir, basename(skillDir)), {
+  deps.fs.cpSync(skillDir, mountPoint, {
     recursive: true,
     dereference: true,
     filter: (source) => !isOffPlatformBinary(source, currentPlatformId),
   });
+  rewriteFrontmatterName(deps, join(mountPoint, "SKILL.md"), mountedName);
 }
 
-/** outputs/ + fixtures + skill mount, in that order. Deliberately never
- * touches the runbook file, expected_output, or expectations -- the
- * blinding invariant (only the eval's prompt/files/skill are visible to
- * the executor process). */
+/** Rewrite the mounted copy's SKILL.md frontmatter `name:` to the suffixed
+ * mount name. Tolerant by design: no SKILL.md, no leading frontmatter
+ * block, or no `name:` line each mean "leave the copy byte-identical" --
+ * the rename still holds at the directory level, and a skill the validator
+ * would reject anyway is not this function's problem to fix. */
+function rewriteFrontmatterName(deps: Pick<RunBehavioralDeps, "fs">, skillMdPath: string, mountedName: string): void {
+  if (!isFile(deps.fs, skillMdPath)) return;
+  const text = deps.fs.readFileSync(skillMdPath, "utf-8");
+  const frontmatter = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (frontmatter === null) return;
+  const body = frontmatter[1]!;
+  const rewritten = body.replace(/^name:.*$/m, `name: ${mountedName}`);
+  if (rewritten === body) return;
+  deps.fs.writeFileSync(skillMdPath, text.replace(body, rewritten), "utf-8");
+}
+
+/** Absolute path of one configuration's sandbox-base inside `workspace`.
+ * Keyed by configuration, not just skill name, for the same reason the
+ * as-run record was: `old_skill` and `new_skill` are two DIFFERENT
+ * directories that usually share a basename, so a single shared base could
+ * only ever hold one of them. */
+export function sandboxBaseDir(workspace: string, configuration: string): string {
+  return join(workspace, SANDBOX_BASE_DIRNAME, configuration);
+}
+
+/** Mint one write-once, directly-runnable sandbox base per configuration:
+ * `<workspace>/sandbox-base/<configuration>/<mountDir>/skills/<name>/`.
+ *
+ * Only the discovery root the RUNNING cli reads is minted. Carrying both
+ * would double the copy for no benefit and, worse, feed `copyBack`'s stray
+ * sweep a whole mounted skill (binary included) for the root the run never
+ * touched.
+ *
+ * Unlike the as-run record this replaces, the copy KEEPS the current host's
+ * own per-platform binary: this tree is the runtime, not provenance, and a
+ * mounted skill whose § CLI resolution finds no binary is a skill that
+ * cannot run its own CLI inside the sandbox. Every OTHER platform's binary
+ * is still excluded -- they are dead weight there.
+ *
+ * A baseline configuration (`skillDir === null`) mints the discovery root
+ * EMPTY. It is tempting to give it the same content as its paired
+ * with-skill configuration and rely on `--safe-mode` to ignore it, but
+ * safe-mode only stops the skill being LOADED -- an agent that explores its
+ * cwd can still read `SKILL.md` outright, which would quietly contaminate
+ * the very measurement the baseline exists to provide.
+ *
+ * Write-once and atomic, same contract as the record it replaces: an
+ * existing base is never overwritten (a mid-iteration edit must not
+ * retroactively rewrite what ran), and the copy is staged into a `.tmp`
+ * sibling and renamed into place, so a base either exists complete or not
+ * at all. */
+export function mintSandboxBase(
+  deps: Pick<RunBehavioralDeps, "fs" | "env" | "ids">,
+  workspace: string,
+  cli: string,
+  configurationSkillDirs: Record<string, string | null>,
+): void {
+  const currentPlatformId = currentPlatformBinaryId(deps.env.platform(), deps.env.arch());
+
+  for (const configuration of Object.keys(configurationSkillDirs).sort()) {
+    const dest = sandboxBaseDir(workspace, configuration);
+    if (deps.fs.existsSync(dest)) continue;
+
+    const staging = `${dest}.tmp`;
+    try {
+      deps.fs.rmSync(staging, { recursive: true, force: true });
+    } catch {
+      // a leftover .tmp from a hard-killed mint; recreated below regardless
+    }
+
+    try {
+      const skillsDir = join(staging, mountDirName(cli), "skills");
+      deps.fs.mkdirSync(skillsDir, { recursive: true });
+      const skillDir = configurationSkillDirs[configuration];
+      if (skillDir !== null && skillDir !== undefined) {
+        // Same <skill>-<8hex> rename mountSkill applies (spec §6) -- minted
+        // once per base, so every run of a configuration shares one suffix
+        // and the base stays the literal as-run mount content.
+        const mountedName = `${basename(skillDir)}-${deps.ids.shortHexId()}`;
+        const mountPoint = join(skillsDir, mountedName);
+        deps.fs.cpSync(skillDir, mountPoint, {
+          recursive: true,
+          dereference: true,
+          copyOnWrite: true,
+          filter: (source) => !isOffPlatformBinary(source, currentPlatformId),
+        });
+        rewriteFrontmatterName(deps, join(mountPoint, "SKILL.md"), mountedName);
+      }
+      deps.fs.mkdirSync(dirname(dest), { recursive: true });
+      deps.fs.renameSync(staging, dest);
+    } catch (err) {
+      try {
+        deps.fs.rmSync(staging, { recursive: true, force: true });
+      } catch {
+        // best-effort
+      }
+      if (deps.fs.existsSync(dest)) continue; // lost a benign rename race
+      const message = err instanceof Error ? err.message : String(err);
+      throw new UsageError(`failed to mint sandbox base for configuration '${configuration}' into ${dest}: ${message}`);
+    }
+  }
+}
+
+/** base copy + outputs/ + fixtures, in that order. The base goes down FIRST
+ * so a declared fixture is a difference layer on top of it, never
+ * underneath. Deliberately never touches the runbook file, expected_output,
+ * or expectations -- the blinding invariant (only the eval's
+ * prompt/files/skill are visible to the executor process). */
 export function populateSandbox(
-  deps: Pick<RunBehavioralDeps, "fs" | "env">,
+  deps: Pick<RunBehavioralDeps, "fs" | "env" | "ids">,
   sandbox: string,
   cli: string,
   evalSpec: EvalSpec,
+  baseDir: string | null,
   skillDir: string | null,
   repoRoot: string,
 ): void {
+  if (baseDir !== null && deps.fs.existsSync(baseDir)) {
+    // copyOnWrite: the base is copied once per run and a skill mount is
+    // mostly a packaged binary. Reflinking keeps that near-free where the
+    // filesystem supports it, and degrades to a real copy where it doesn't
+    // -- either way the sandbox is independent, so a run that edits its own
+    // mounted skill cannot reach back into the shared base.
+    deps.fs.cpSync(baseDir, sandbox, { recursive: true, dereference: true, copyOnWrite: true });
+  } else {
+    // No minted base. `run-behavioral` is a documented standalone command
+    // with its own `--skill-dir`, and it has no iteration workspace to mint
+    // one into -- so it keeps mounting directly, exactly as before.
+    mountSkill(deps, sandbox, cli, skillDir);
+  }
   deps.fs.mkdirSync(join(sandbox, "outputs"), { recursive: true });
   copyFixtures(deps, evalSpec.files ?? [], repoRoot, sandbox);
-  mountSkill(deps, sandbox, cli, skillDir);
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +595,7 @@ export function copyBack(
     deps.fs.copyFileSync(join(sandbox, name), join(runDir, name));
   }
 
-  const skipTopLevel = new Set([mountDirName(cli), "outputs"]);
+  const skipTopLevel = new Set<string>([...MOUNT_DIR_NAMES, "outputs"]);
   const exactFixturePaths = new Set((fixtureFiles ?? []).map((f) => f.split(sep).join("/")));
   const rootArtifactPaths = new Set(ROOT_ARTIFACT_NAMES);
 
@@ -554,6 +701,7 @@ export async function executeRun(deps: RunBehavioralDeps, options: ExecuteRunOpt
     timeout = DEFAULT_TIMEOUT,
     keepSandbox = false,
     repoRoot = null,
+    stream = false,
   } = options;
 
   const resolvedRepoRoot = repoRoot ?? deps.env.currentWorkingDirectory();
@@ -571,9 +719,22 @@ export async function executeRun(deps: RunBehavioralDeps, options: ExecuteRunOpt
   }
 
   const sandbox = deps.mkdtemp(SANDBOX_PREFIX);
+  // Spec §1: a SIGTERM/SIGINT mid-run removes the sandbox instead of
+  // leaking it into $TMPDIR (the adapter then exits non-zero). Released in
+  // the finally below -- after cleanupSandbox the path may be reused by an
+  // unrelated future mkdtemp, and the handler must never touch it again.
+  const releaseSignalCleanup = deps.signals.onTerminate(() => deps.rmtree(sandbox));
   try {
     try {
-      populateSandbox(deps, sandbox, cli, evalSpec, skillDir, resolvedRepoRoot);
+      populateSandbox(
+        deps,
+        sandbox,
+        cli,
+        evalSpec,
+        sandboxBaseDir(workspace, configuration),
+        skillDir,
+        resolvedRepoRoot,
+      );
     } catch (err) {
       if (err instanceof FixtureMissingError || err instanceof FixturePathEscapeError) {
         return writeHarnessFailure(deps, workspace, evalName, configuration, runNumber, err.message, { sandbox });
@@ -583,7 +744,48 @@ export async function executeRun(deps: RunBehavioralDeps, options: ExecuteRunOpt
 
     const prompt = buildPrompt(evalSpec);
     const driver: BehavioralDriver = deps.getExecutor(cli);
-    const [cmd, inputText] = driver.behavioralCommand(prompt, sandbox, { model, effort });
+    const [cmd, inputText] = driver.behavioralCommand(prompt, sandbox, {
+      model,
+      effort,
+      safeMode: configuration === BASELINE_CONFIGURATION,
+    });
+
+    // --stream: a live tap on the event stream, observability only -- every
+    // sink failure is contained here so it can never change a run's outcome.
+    // The live file sits NEXT TO the future run dir (a file, so grading's
+    // findRunDirs -- which keeps only directories -- never mistakes it for a
+    // run) and uses events.jsonl's own serialization; it is removed after a
+    // successful copy-back and deliberately kept on failure, where it may be
+    // the only surviving event record. The stderr lines carry the run's
+    // identity because --num-workers interleaves runs on one stream.
+    let livePath: string | null = null;
+    let onEvent: ((event: unknown) => void) | undefined;
+    if (stream) {
+      const liveDir = join(workspace, evalName, configuration);
+      livePath = join(liveDir, `run-${runNumber}.live.jsonl`);
+      const label = `${evalName}/${configuration}/run-${runNumber}`;
+      let appendFailed = false;
+      try {
+        deps.fs.mkdirSync(liveDir, { recursive: true });
+      } catch {
+        // fall through -- the per-event append below reports the failure once
+      }
+      onEvent = (event) => {
+        try {
+          deps.fs.appendFileSync(livePath!, eventsToJsonl([event]));
+        } catch (err) {
+          if (!appendFailed) {
+            appendFailed = true;
+            const error = err instanceof Error ? err : new Error(String(err));
+            console.error(`[${label}] live event file write failed: ${error.message}`);
+          }
+        }
+        const summary = eventSummary(event);
+        if (summary !== null) {
+          console.error(`[${label}] ${summary}`);
+        }
+      };
+    }
 
     let events: unknown[];
     let durationMs: number;
@@ -608,6 +810,7 @@ export async function executeRun(deps: RunBehavioralDeps, options: ExecuteRunOpt
         // other layer set.
         env: { ...(driver.processEnv() ?? deps.currentEnvironment()), SKILL_FORGE_ROOT: resolvedRepoRoot },
         inputText,
+        onEvent,
       });
     } catch (err) {
       // FileNotFoundError (shared/errors.ts) -- `deps.collectEvents` throws
@@ -671,9 +874,23 @@ export async function executeRun(deps: RunBehavioralDeps, options: ExecuteRunOpt
       return result;
     }
 
+    // The run's events now live in runDir/events.jsonl; the live mirror is
+    // redundant. Best-effort removal -- a leftover live file must never fail
+    // an otherwise successful run.
+    if (livePath !== null) {
+      try {
+        deps.fs.rmSync(livePath, { force: true });
+      } catch {
+        // best-effort cleanup
+      }
+    }
     return { status: "ok", run_dir: runDir };
   } finally {
-    await cleanupSandbox(deps, sandbox, keepSandbox);
+    try {
+      await cleanupSandbox(deps, sandbox, keepSandbox);
+    } finally {
+      releaseSignalCleanup();
+    }
   }
 }
 

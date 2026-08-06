@@ -30,19 +30,9 @@ export function runTriggerQuery(
   skillName: string,
   skillDescription: string,
   timeout: number,
-  projectRoot: string,
   options?: codexCliCore.TriggerQueryOptions,
 ): Promise<boolean> {
-  return codexCliCore.runTriggerQuery(
-    deps,
-    injectCandidateSkill,
-    query,
-    skillName,
-    skillDescription,
-    timeout,
-    projectRoot,
-    options,
-  );
+  return codexCliCore.runTriggerQuery(deps, injectCandidateSkill, query, skillName, skillDescription, timeout, options);
 }
 
 export const behavioralCommand = codexCliCore.behavioralCommand;

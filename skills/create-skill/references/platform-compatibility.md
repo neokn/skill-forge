@@ -114,7 +114,7 @@ Passing one client proves only the portable file shape, not equivalent discovery
 
 A skill that distributes a compiled CLI (the shape `create-skill package-skill --platform` produces) ships no launcher script. Instead, its SKILL.md opens with a short "CLI resolution" section the reading agent follows once per session:
 
-1. A platform binary exists in `bin/`? (`bin/<name>-darwin-arm64` on macOS, `bin/<name>-windows-x64.exe` on Windows) → use that path.
+1. A platform binary exists in `bin/`? (`bin/<name>-darwin-arm64` on macOS, `bin/<name>-linux-x64` on Linux, `bin/<name>-windows-x64.exe` on Windows) → use that path.
 2. Otherwise → run the TypeScript source under Bun (state the source path and, when the skill can run sandboxed, the env var that locates the repo root).
 3. Neither exists → report the CLI unavailable and stop.
 

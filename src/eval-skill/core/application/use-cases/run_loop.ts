@@ -129,7 +129,6 @@ export async function runLoop(deps: RunLoopDeps, options: RunLoopOptions): Promi
     logDir = null,
   } = options;
 
-  const projectRoot = deps.findProjectRoot(cli);
   const [name, originalDescription, content] = deps.parseSkillMd(skillPath);
   let currentDescription = descriptionOverride || originalDescription;
 
@@ -165,7 +164,6 @@ export async function runLoop(deps: RunLoopDeps, options: RunLoopOptions): Promi
       description: currentDescription,
       numWorkers,
       timeout,
-      projectRoot,
       cli,
       runsPerQuery,
       triggerThreshold,

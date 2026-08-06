@@ -37,19 +37,9 @@ export function runTriggerQuery(
   skillName: string,
   skillDescription: string,
   timeout: number,
-  projectRoot: string,
   options?: claudeCliCore.TriggerQueryOptions,
 ): Promise<boolean> {
-  return claudeCliCore.runTriggerQuery(
-    deps,
-    injectCandidateSkill,
-    query,
-    skillName,
-    skillDescription,
-    timeout,
-    projectRoot,
-    options,
-  );
+  return claudeCliCore.runTriggerQuery(deps, injectCandidateSkill, query, skillName, skillDescription, timeout, options);
 }
 
 export const behavioralCommand = claudeCliCore.behavioralCommand;

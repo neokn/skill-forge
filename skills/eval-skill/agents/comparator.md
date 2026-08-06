@@ -98,35 +98,7 @@ Do NOT return `"inconclusive"` when an output itself is empty, broken, or wrong 
 
 To control for position bias, the caller runs the comparison twice: once with the outputs in the order given (order `AB`), and once with the labels and content swapped (order `BA`). You judge exactly ONE ordering per invocation, and you are not told which ordering you are judging — treat the outputs in front of you as A and B and judge them on their merits.
 
-The caller aggregates the two judgments and writes `comparison.json` with this contract:
-
-```json
-{
-  "rubric": {
-    "content": ["Correctness", "Completeness", "Accuracy"],
-    "structure": ["Organization", "Formatting", "Usability"]
-  },
-  "judgments": [
-    {
-      "order": "AB",
-      "verdict": "A",
-      "rationale": "Output A provides a complete solution with proper formatting and all required fields. Output B is missing the date field and has formatting inconsistencies."
-    },
-    {
-      "order": "BA",
-      "verdict": "A",
-      "rationale": "The same underlying output won under the swapped labels."
-    }
-  ],
-  "final_verdict": "A",
-  "notes": "Both orderings agreed."
-}
-```
-
-- **rubric**: The task-adapted rubric used for the comparison
-- **judgments**: One entry per ordering, each with `order` (`"AB"` or `"BA"`), `verdict` (`"A"` | `"B"` | `"tie"` | `"inconclusive"`, expressed in terms of the original, unswapped labels), and `rationale`
-- **final_verdict**: `"A"` | `"B"` | `"tie"` | `"inconsistent"` | `"inconclusive"` — the agreement of the two judgments. When the two judgments disagree, the final verdict is `"inconsistent"`; when either judgment returned `"inconclusive"`, the final verdict is `"inconclusive"` and stays distinct from `"inconsistent"` in `notes` (a protocol failure is not the same fact as a judge disagreement, even though both get identical downstream no-evidence handling)
-- **notes**: Any caveats about the aggregation, including which ordering(s) returned `"inconclusive"` and why
+The caller aggregates the two judgments — un-swapping the BA verdict, recording the identity map, and writing `comparison.json` per eval-skill's `references/schemas.md` § comparison.json. Aggregation is entirely the caller's job; you judge one ordering and report it in the per-invocation format below.
 
 ## Per-Invocation Output Format
 

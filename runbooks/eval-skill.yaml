@@ -5,6 +5,13 @@ tiers: [0, 1, 2, 3]
 configurations: [with_skill, without_skill]
 executor: cli
 lang: zh-Hant-TW
+# grader: distinct model from the executor below (E11 -- same-model grading
+# is a known leniency bias). Applies to both grade-result run and review;
+# --model/--effort (or run-runbook's --grader-model/--grader-effort) on the
+# invoking command still override each key independently. effort left unset:
+# no --effort flag reaches the grader, same as before this field existed.
+grader:
+  model: claude-sonnet-5
 # Tier 2/3 model x effort combos. Scoped to claude — a Codex run of
 # run_iteration.ts finds no entries for cli=codex and exits 2 by design.
 # haiku-low is the cheap regression stratum this suite is tracked on;
@@ -13,9 +20,11 @@ matrix:
   - cli: claude
     model: claude-haiku-4-5-20251001
     effort: low
-# Small-N honesty (quality-standards.md): minimum 3 runs per configuration
-# before configurations are compared — n=1 has no statistical force against
-# the require_lift gate.
+# quality-standards.md's small-N rules require 3 runs per configuration before
+# configurations are COMPARED. This runbook is exempt rather than in violation:
+# require_lift is false below, so nothing here compares with_skill against
+# baseline — the gate is min_pass_rate on with_skill alone. Reports still stamp
+# low_n, which is the honest label for what n=1 buys.
 runs_per_configuration: 1
 # require_lift is explicitly false: eval-skill is always invoked explicitly,
 # so lift-over-baseline is not this runbook's shipping question — the gate is

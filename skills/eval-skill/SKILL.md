@@ -18,6 +18,7 @@ There is no launcher script — resolving the CLI is your job, once, before the 
 ```text
 1. bin/ holds this platform's compiled binary?  ->  use that path
      macOS:    bin/eval-skill-darwin-arm64
+     Linux:    bin/eval-skill-linux-x64
      Windows:  bin/eval-skill-windows-x64.exe
 2. no binary for this platform:  the CLI is unavailable -- report that
      and stop; never improvise a substitute
@@ -40,7 +41,7 @@ Mechanical edits (typos, path fixes, formatting) need only Tier 0 plus a re-run 
 
 ## Tier 0: Static lint
 
-All `eval-skill …` commands in this document run from the eval-skill skill root, spelled with the resolved command from § CLI resolution. In the repo-mirror layout (`skills/`, `runbooks/`, `result/` at the repo root), running from the skill root has two path consequences:
+All `eval-skill …` commands in this document run from the eval-skill skill root. In the repo-mirror layout (`skills/`, `runbooks/`, `result/` at the repo root), running from the skill root has two path consequences:
 
 - The skill root sits two directory levels below the repo root, so every literal `runbooks/<id>.yaml` and `result/<id>/...` path shown in this document needs a two-levels-up prefix when copy-pasted as written (e.g. `../../runbooks/<id>.yaml`, `--workspace ../../result/<id>/iteration-N`).
 - A subcommand that resolves a path against the CLI's cwd rather than the repo root — `run-iteration`'s and `run-behavioral`'s `--repo-root` (default: cwd), `run-eval`'s `--skill-path` default (`target_skill` resolved against cwd) — needs `--repo-root=../..` or an explicit override, never its bare default, when invoked from here.
@@ -77,43 +78,44 @@ eval-skill run-eval --cli=<claude|codex> --eval-set <trigger-eval.json> --skill-
 
 Trigger rates are CLI-scoped: a Claude-measured rate and a Codex-measured rate are two separate results, never pooled or compared against each other. Persist the concrete `cli` value in the result.
 
-To optimize a weak description automatically, `eval-skill run-loop` wraps `run-eval` in an improve-and-re-evaluate loop with a train/test split (best description chosen by held-out score, to avoid overfitting), calling `eval-skill improve-description` for rewrites and `eval-skill generate-report` for the report. Invoke the loop with the same explicit platform flag (`--cli=codex` from Codex or `--cli=claude` from Claude Code) so measurement and rewriting stay in one CLI stratum. Curate the query set with the user first via `assets/eval_review.html` — bad eval queries produce bad descriptions.
+To optimize a weak description automatically, `eval-skill run-loop` wraps `run-eval` in an improve-and-re-evaluate loop with a train/test split (best description chosen by held-out score, to avoid overfitting), calling `eval-skill improve-description` for rewrites and `eval-skill generate-report` for the report. Invoke the loop with the same explicit `--cli` flag so measurement and rewriting stay in one CLI stratum. Curate the query set with the user first via `assets/eval_review.html` — bad eval queries produce bad descriptions.
 
 ## Tier 2: Behavioral lift
 
 ### Run
 
-**In-vivo vs in-vitro.** Tier 1 trigger measurement deliberately runs in the real project root: it measures the production harness's actual discovery decision, and faking that environment would falsify the result (in-vivo). Tier 2/3 behavioral and pressure runs are the opposite by design: each run executes hermetically in a disposable per-run sandbox where the only variable between configurations is whether the target skill is present (in-vitro, a controlled comparison). Neither is an accident — Tier 1 needs the real harness; Tier 2/3 needs an isolated one.
+**Pick the carrier before anything else.** The runbook's `executor` decides how every Tier 2/3 run is carried out, and the two carriers are not interchangeable — full contracts in `references/execution-modes.md`:
 
-**Hermetic execution.** Every Tier 2/3 run gets its own sandbox under the OS temp dir (`mkdtempSync`), never inside the repo, so the executor process cannot see the repo's mounted skills, `CLAUDE.md`, or plugins.
+- `cli` — each run hermetic in its own disposable sandbox (in-vitro), artifacts written mechanically. The only carrier whose numbers may close a gate.
+- `subagent` — runs fan out in-harness; fast, and what a scaffolded runbook ships with. The baseline arm still runs through the hermetic CLI, because a subagent baseline inherits this session's skills and is therefore not skill-free. That asymmetry makes the lift an **upper bound**, `check-trace` unavailable, and blinding a discipline rather than a guarantee — all of which the report must state.
 
-- **Isolation flags.** `claude` runs pin `--setting-sources project --strict-mcp-config`; `codex` runs use `--ephemeral -s workspace-write --skip-git-repo-check -C <sandbox>` — `--ephemeral` is precisely the no-persistence flag hermetic execution requires.
-- **Symmetry.** Both configurations — with-skill and baseline — get identical CLI flags; the only difference is whether `.claude/skills/<name>/` (`.agents/skills/<name>/` for codex) exists in the sandbox. The pairing is structurally symmetric but not behaviorally identical: mounting a skill turns on the CLI's skills subsystem (its built-in skills become listed) while an empty mount dir never does — platform overhead the with-skill side alone carries (§ Reporting).
-- **Copy-back.** Harness-written artifacts (`events.jsonl`, `transcript.md`, `metrics.json`, `timing.json`) are copied back into the workspace after the process exits, then the sandbox is removed.
-- **Blinding.** The runbook file and its expectations never enter the sandbox — blinding is enforced by construction, not convention.
+Tier 1 sits outside this choice: it measures the production harness's real discovery decision, so it runs the real CLI whatever the carrier — in a throwaway sandbox of its own, where the synthesized two-field candidate is the only project-level skill and the user-level layer still loads, so the description still competes against a realistic field. (It once injected into the live project root instead; a leftover from a killed run quietly diluted every later measurement in that repo.)
 
 1. **Freeze the contract and the inputs before any run.** Write a one-page contract: target version, baseline definition, repetitions, tiers in scope, gates, and the concrete CLI (`codex` or `claude`) selected from the current agent. Create the workspace per `references/schemas.md` § Workspace layout. Then:
    - Freeze the target skill and every fixture with `eval-skill freeze-inputs write --workspace <workspace> <skill-dir> <fixture-files>...` before the first run (writes `input-hashes.sha256`, a shasum-compatible manifest). After runs, re-verify with `eval-skill freeze-inputs check --workspace <workspace>` and treat any `MISMATCH`/`MISSING` line as a broken iteration.
-   - Know the manifest's scope: `freeze-inputs` has no binary-awareness of its own — it hashes every file under `<skill-dir>` except `__pycache__`/`*.pyc`, so a per-platform binary actually present there would be hashed too. In this repo's normal (dev) case it ends up covering only the skill's docs, because no `bin/` content is ever checked into `skills/`. Binary provenance is `skills-as-run/<configuration>/<name>/binaries.sha256`'s job instead (`references/schemas.md` § Workspace layout): that sidecar deliberately excludes platform binaries from the as-run copy and records their hashes separately.
+   - Know the manifest's scope: it hashes every file under `<skill-dir>` except `__pycache__`/`*.pyc` — no binary-awareness of its own. Binary provenance rides in `sandbox-base/` instead (`references/schemas.md` § Workspace layout).
    - When evaluating an improvement to an existing skill, snapshot the old version first (`cp -r <skill> <workspace>/skill-snapshot/`) — that snapshot is the baseline.
 2. Freeze assertions into each eval's `eval_metadata.json` before spawning anything (design rules: `references/scenario-design.md` § Behavioral scenarios) — derived from the skill's claimed outcomes, never drafted or tightened after seeing outputs.
 3. **Execute the iteration with one command:** `eval-skill run-iteration --cli=<claude|codex> --runbook ../../runbooks/<id>.yaml --repo-root=../.. --workspace ../../result/<id>/iteration-N [--model ...] [--effort ...] [--old-skill-dir <path>]`.
    - **What it runs.** Expands evals × configurations × `runs_per_configuration` from the runbook (and every matrix combo, see Runbooks below), schedules the with-skill and baseline runs of each eval **interleaved in the same batch** — never with-skill first and baselines later — with bounded worker parallelism (`--workers`, default 2), and executes each run hermetically per the sandbox contract above.
-   - **As-run snapshot.** Before the first run in each workspace it snapshots every mounted skill to `skills-as-run/<configuration>/<name>/` (write-once; schemas.md § Workspace layout) — the content record that complements `input-hashes.sha256`, which can prove drift but not reconstruct the version that ran.
+   - **Sandbox base.** Before the first run in each workspace it mints one runnable base per configuration at `sandbox-base/<configuration>/` (write-once; schemas.md § Workspace layout). Every run copies its configuration's base into a fresh temp sandbox and layers that eval's `files[]` on top — the base is both the as-run content record and the ground every run provably shares.
    - **Harness failures.** A run that errors, times out, or hits a missing fixture is a harness failure, never a target result: it is quarantined under `harness-failures/` with a note of what broke (exit code 2 signals at least one occurred), and is never counted toward either config's pass rate.
    - **Repairing one run.** Re-run a single failed run with `eval-skill run-behavioral --cli=<cli> --runbook ../../runbooks/<id>.yaml --repo-root=../.. --eval-id N --configuration <name> --workspace ../../result/<id>/iteration-N --run-number M --skill-dir <path>` — the same driver `run-iteration` calls per run, also usable directly. `--skill-dir` is required for `with_skill`/`new_skill`/`old_skill` (main() rejects those configurations without it rather than silently running a skill-less repair under the with-skill label); omit it only for `without_skill`.
    - **Output.** Progress prints to stderr as each run finishes; a summary JSON (run statuses, in queue order) prints to stdout.
-4. `events.jsonl`, `transcript.md`, `metrics.json` (under `outputs/`), and `timing.json` are now written mechanically by the runner as part of step 3 — the agent no longer hand-captures them. The "save timing the moment it arrives" discipline still applies, but ONLY on the subagent fallback path (no CLI available): a subagent's task notification carries `total_tokens`/`duration_ms` and is the ONLY place that data exists, so capture it as each notification arrives or it is gone.
+4. `events.jsonl`, `transcript.md`, `metrics.json` (under `outputs/`), and `timing.json` are now written mechanically by the runner as part of step 3 — the agent no longer hand-captures them. The "save timing the moment it arrives" discipline applies wherever a subagent executes the run instead — `executor: subagent`, or a no-CLI fallback: its task notification carries `total_tokens`/`duration_ms` and is the ONLY place that data exists, so capture it as each notification arrives or it is gone.
 
 ### Grade
 
 Grade every run with a fresh, blind grader following `agents/grader.md`: binary pass/fail per assertion with cited evidence, burden of proof on the expectation, superficial compliance fails. **Preferred (headless CLI):** run `eval-skill grade-result --cli=<claude|codex> run <iteration-dir>`. One fresh `claude -p` / `codex exec` process per run writes its `grading.json`, including the concrete grader `cli`; a grader process that times out or returns unparseable output is a harness failure, never a target verdict. Fall back to a grader subagent per run only without a CLI. Programmatically checkable assertions get a script, not eyeballing.
 
-Prefer a different model for grading than the executor used (pass `--model`
-to `grade-result`; stay within the same CLI stratum). Same-model grading is
-a known leniency bias — when unavoidable, disclose it in the report
-(quality-standards E11). The E10 known-good/known-bad grader fixture check
-matters more, not less, when the grader model changes.
+Prefer a different model for grading than the executor used (pass `--model`/
+`--effort` to `grade-result`, or pin them once as the runbook's `grader`
+field — `{model, effort}`, schemas.md § runbook — so every `run` and
+`review` call picks them up without repeating the flags; an explicit
+`--model`/`--effort` still overrides its own key independently). Same-model
+grading is a known leniency bias — when unavoidable, disclose it in the
+report (quality-standards E11). The E10 known-good/known-bad grader fixture
+check matters more, not less, when the grader model changes.
 
 Process expectations that reduce to command patterns (ran X, never ran Y, X
 before Y, at most N commands) get `eval-skill check-trace` against the run's
@@ -149,17 +151,7 @@ eval-skill generate-review <workspace>/iteration-N \
 
 ### Reporting
 
-The human-facing report states:
-
-- target + baseline versions; tiers run and depth;
-- raw counts per configuration, with low-N flags;
-- the delta vs baseline including its time/token/cost, with an explicit judgment of whether the lift justifies that cost — a +50pp lift for +13s and $0.12 is a different decision than +2pp for doubled tokens. Cost is USD, reported to 4 decimal places, and joins the judgment only for claude-executed runs; codex reports tokens only, never a fabricated cost;
-- failures grouped by root cause, with cited evidence;
-- eval_feedback and non-discriminating findings;
-- revision hypotheses labeled explicitly as hypotheses, not conclusions — validated only in a new frozen iteration, never by re-reading the same runs harder;
-- limitations, plus the next most valuable eval to add.
-
-A with_skill sandbox activates the CLI's own skills subsystem (its built-in skills list is present) while an empty baseline sandbox has no skills block at all, so every token/cost delta includes that platform overhead alongside the skill's own — report the measured delta as an upper bound on the skill's cost, not an isolated measurement of it.
+What the human-facing report must state — versions, raw counts, the delta and whether the lift justifies its cost, failures by root cause, hypotheses labeled as hypotheses — is normative and lives in `references/quality-standards.md` § Reporting requirements.
 
 ## Tier 3: Pressure testing
 
@@ -188,7 +180,7 @@ The reason eval-skill exists independently: a shipped skill's suite must be re-r
 
 1. Load the target's runbook from the repo's `runbooks/` directory — the suite lives in the repo, never inside the skill directory (a portable standalone `evals.json` with the same fields is the fallback for a target outside a runbooks-style repo). Runbooks and `history.json` must use schema v2; v1 is unsupported by this revision and has no compatibility path. On a missing or mismatched value, stop and reconcile the data against `references/schemas.md` before trusting the suite or history.
 2. Re-run the applicable tiers (mechanical edit → Tier 0 + existing suite re-run; content edit → Tier 2; description edit → Tier 1). Baseline for an edit is the pre-edit snapshot.
-3. Compare only against the last-known-good entry with the same concrete `(cli, model, effort)` triple in the workspace's `history.json`, then append a `"kind": "regression-check"` entry recording `cli`, the executor `model`, and `effort` (contract: `references/schemas.md` § history.json). Never skip the append — an unwritten history is why regressions go unnoticed.
+3. Compare only against the last-known-good entry with the same concrete `(cli, model, effort, executor)` quadruple in the workspace's `history.json`, then append a `"kind": "regression-check"` entry recording all four (contract: `references/schemas.md` § history.json). Never skip the append — an unwritten history is why regressions go unnoticed.
 4. **Retirement check** after model upgrades: re-run the baseline configuration too. A baseline that now passes means the model learned what the skill teaches — flag the skill for slimming or retirement rather than celebrating the pass rate.
 
 Verdicts vs last-known-good: `held` (within noise), `regressed` (below by more than noise — report raw counts, then fix the skill, never the eval), `improved`, or `inconclusive` (harness failures made the comparison unusable — repair and re-run before drawing any of the other three). An aggregate `improved` never excuses a P0 eval flipping to fail — a per-eval regression is checked and reported on its own, not averaged away.
@@ -197,37 +189,39 @@ Verdicts vs last-known-good: `held` (within noise), `regressed` (below by more t
 
 In a repo that mirrors the skill-forge layout — canonical `skills/` mounted into `.claude/skills` and `.agents/skills`, plus `runbooks/` and `result/` — an eval run is defined once and re-executed forever:
 
-- **`runbooks/<id>.yaml`** freezes the run definition AND the eval suite itself (`evals[]`, `trigger_evals[]`): target skill, tiers, CLI execution mode, repetitions, configurations, release gates (contract: `references/schemas.md` § runbook). Its `executor` field must be the literal `cli`; the concrete platform is deliberately selected at execution time, not stored in the runbook. The suite lives here — never inside the target skill directory. A top-level `runbooks/<id>.yaml` is reserved for skills the repo actually ships (its `target_skill` never points into the `runbooks/fixtures` directory).
+- **`runbooks/<id>.yaml`** freezes the run definition AND the eval suite itself (`evals[]`, `trigger_evals[]`): target skill, tiers, CLI execution mode, repetitions, configurations, release gates (contract: `references/schemas.md` § runbook). Its `executor` field declares the carrier — `cli` or `subagent`; the concrete platform is deliberately selected at execution time, not stored in the runbook. The suite lives here — never inside the target skill directory. A top-level `runbooks/<id>.yaml` is reserved for skills the repo actually ships (its `target_skill` never points into the `runbooks/fixtures` directory).
 - **`result/<id>/`** is the workspace root for that runbook, replacing the sibling `<skill-name>-workspace/` convention; everything beneath it follows the standard workspace layout.
-- **The `runbooks/fixtures` directory** is exercise material — sample skills, planted eval sets, and fixture-targeting runbooks (saved as `runbooks/fixtures/<name>-runbook.yaml`, never as a top-level id). A fixture-targeting run is **ephemeral by contract**: execute it from a workspace outside the repo (e.g. under `mktemp -d`), then keep any evidence worth keeping as a snapshot under the *invoking* runbook's iteration dir, at `result/<id>/iteration-N/fixture-exercises/<slug>/`. The CLI enforces the destination side: `run-iteration`/`run-behavioral` refuse a fixture target whose workspace resolves inside the repo (outside a `fixture-exercises/` segment), and `run-eval` refuses such an `--out` — Tier 1 *execution* itself legitimately stays in-vivo; only the persisted result file is constrained. `fixture-exercises/` snapshots and runs swept into a run's `outputs/_workdir` bucket are records, never gradeable runs — grading discovery skips both, exactly like `harness-failures/` and `skills-as-run/`.
+- **The `runbooks/fixtures` directory** is exercise material — sample skills, planted eval sets, and fixture-targeting runbooks (saved as `runbooks/fixtures/<name>-runbook.yaml`, never as a top-level id). A fixture-targeting run is **ephemeral by contract**: execute it from a workspace outside the repo (e.g. under `mktemp -d`), then keep any evidence worth keeping as a snapshot under the *invoking* runbook's iteration dir, at `result/<id>/iteration-N/fixture-exercises/<slug>/` — the CLI refuses a repo-internal workspace or `--out` for a fixture target (schemas.md § runbook). `fixture-exercises/` snapshots and runs swept into a run's `outputs/_workdir` bucket are records, never gradeable runs — grading discovery skips both, exactly like `harness-failures/` and `sandbox-base/`.
 
 ### Model × effort matrix
 
-A runbook can declare `matrix:` — a list of `{model, effort, cli}` combos to sweep in one run (schemas.md § runbook has the field example). Without a `matrix:` block, a run uses whichever single model/effort the `--model`/`--effort` CLI flags set; the matrix is the only way to pin those values *inside* the runbook itself.
+A runbook can declare `matrix:` — a list of `{model, effort, cli}` combos to sweep in one run; without one, a run uses whatever single model/effort the `--model`/`--effort` CLI flags set. Entry semantics (cli-scoping, skip rules), the flag-vs-matrix conflict rule, and slug validation: `references/schemas.md` § runbook.
 
-- **Declaring combos.** Each entry is `{model, effort, cli}`, all optional. `cli` scopes the entry to one platform — omit it and the combo runs under whichever CLI is bound this execution; set it to the platform that *isn't* bound and the combo is skipped (stderr notice, not an error). This is how one runbook carries a Claude-only sweep and a Codex-only sweep side by side.
-- **Flag conflict.** `--model`/`--effort` and a `matrix:` block don't mix — passing either flag alongside a matrix runbook is a usage error, since the matrix already supplies a value per combo and there'd be no single combo left for the flag to override.
-- **Per-combo workspaces.** `run-iteration` runs combos one at a time, each into its own `iteration-K/<slug>` directory (nested inside the iteration) with its own `benchmark.json`/`review.json`. `slug` is `<model-or-default>[-<effort>]`, lowercased and sanitized to `[a-z0-9-]`; a slug that sanitizes to empty, or collides with another combo's slug, is a usage error.
+- **Per-combo workspaces.** `run-iteration` runs combos one at a time, each into its own nested `iteration-K/<slug>` directory with its own `benchmark.json`/`review.json`.
 - **Merged view.** `eval-skill matrix-report --workspace-base <workspace>/iteration-K` merges every combo's `benchmark.json`/`review.json` into one `<workspace-base>/matrix.md` table.
-- **Regression strata.** With a matrix, the comparison key becomes the triple **(cli, model, effort)** instead of just `cli` — `held`/`regressed` verdicts only compare against a `history.json` entry that matches all three.
+- **Regression strata.** With a matrix, the comparison key becomes **(cli, model, effort, executor)** — verdicts only compare against a `history.json` entry matching all four.
 
 ### Choreography for "run the runbook"
 
 1. **Dispatch a fresh subagent to execute the runbook end-to-end.** The subagent reads the runbook and follows this SKILL.md tier by tier; the calling context stays clean, reviews the report, and never leaks hypotheses into runs.
-2. Validate that the runbook uses `schema_version: 2` and says exactly `executor: cli`, then select the concrete CLI from the current agent's identity: Codex selects `codex`; Claude Code selects `claude`. Schema v1 and any other `executor` value are unsupported. This is an explicit binding, not environment or binary auto-detection. Freeze that value for the whole iteration and pass its literal flag to every script below.
+   - **Inline alternative — what unlocks concurrency.** When the calling context is already dedicated to this run (an author iterating on their own skill), run the tiers directly instead; never for a shipping gate, where clean context is the point. A dispatched run nests inside a live CLI session and keeps `--workers 2`; inline, nothing is nested, so pass `--workers 4`+ to both `run-iteration` and `grade-result run`. That default protects the nested case; 2 is not a measured ceiling.
+2. Validate `schema_version: 2` and read `executor` — `cli` or `subagent`, nothing else. Then bind the concrete CLI per Tier 1's platform-flag rule, freeze it for the whole iteration, and pass its literal flag to every script below — **both** carriers need it, since `subagent` still drives its baseline arm and every grader through the CLI.
+   **Mechanical pipeline (`executor: cli`):** `eval-skill run-runbook --cli=<claude|codex> --runbook ../../runbooks/<id>.yaml --workspace ../../result/<id>/iteration-N` chains steps 3–5's Tier 2/3 half — `--help` documents flags and exit semantics; per-step commands below stay authoritative for `executor: subagent` and debugging.
+
 3. **Run the tiers the runbook lists** (paths below are relative to the skill root, per Tier 0):
    - Tier 0: `eval-skill validate-skill` on the target.
-   - Tier 1: `eval-skill run-eval --cli=<claude|codex> --runbook ../../runbooks/<id>.yaml --skill-path ../../<target_skill> --out ../../result/<id>/iteration-N/trigger_results.json`. It reads `trigger_evals[]`/`target_skill` straight from the runbook — but state `--skill-path` explicitly, since its default resolves `target_skill` against the skill root, not the repo root.
-   - Tier 2/3: `eval-skill run-iteration --cli=<claude|codex> --runbook ../../runbooks/<id>.yaml --repo-root=../.. --workspace ../../result/<id>/iteration-N` — one command runs every eval × configuration × repetition (and every matrix combo, sequentially, when the runbook declares one).
-4. **Grade:** `eval-skill grade-result --cli=<claude|codex> run ../../result/<id>/iteration-N --runbook ../../runbooks/<id>.yaml` — every run gets a fresh headless CLI grader.
+   - Tier 1: `eval-skill run-eval --cli=<claude|codex> --runbook ../../runbooks/<id>.yaml --skill-path ../../<target_skill> --out ../../result/<id>/iteration-N/trigger_results.json`. It reads `trigger_evals[]`/`target_skill` straight from the runbook — but state `--skill-path` explicitly (the default-resolution trap, Tier 1 above).
+   - Tier 2/3, `executor: cli`: `eval-skill run-iteration --cli=<claude|codex> --runbook ../../runbooks/<id>.yaml --repo-root=../.. --workspace ../../result/<id>/iteration-N` — one command per iteration; what it expands and how: Tier 2 § Run, step 3.
+   - Tier 2/3, `executor: subagent`: fan the with-skill runs out as subagents in ONE turn; drive each baseline run through `run-behavioral` so the baseline stays hermetic. You are hand-building run dirs the runner would otherwise write — follow `references/execution-modes.md`'s run-dir contract exactly; its traps fail the whole iteration, not one run.
+4. **Grade:** `eval-skill grade-result --cli=<claude|codex> run ../../result/<id>/iteration-N --runbook ../../runbooks/<id>.yaml` — every run gets a fresh headless CLI grader, `--workers` at a time (default 2).
    - `--runbook` is what lets the grader also emit each run's `expected_output_comparison`: the eval's `expected_output` lives only in the runbook (`eval_metadata.json` deliberately omits it so the executor stays blind). Omit the flag and grading still works, but the comparison block never appears.
    - For a matrix runbook, this one call already covers every nested combo: `grade-result run`'s directory walk is fully recursive from the given root, so grading `iteration-N` finds every combo's `<slug>/.../run-M` dirs beneath it in the same pass — no per-combo invocation needed.
 5. **Aggregate, review, and report:**
-   - Aggregate: `eval-skill aggregate-benchmark ../../result/<id>/iteration-N --skill-name <name> --cli=<claude|codex> --executor-model <model> --effort <effort>` (omit `--executor-model`/`--effort` when the combo didn't set one; `run-iteration`'s summary JSON prints the exact per-combo `aggregate_command`, ready to copy-paste).
+   - Aggregate: `eval-skill aggregate-benchmark ../../result/<id>/iteration-N --skill-name <name> --cli=<claude|codex> --executor-model <model> --effort <effort>` (identity-flag rules: § Aggregate and analyze; `run-iteration`'s summary JSON prints each combo's exact `aggregate_command`).
    - Human review (optional, on demand — not a workspace artifact the default flow writes): `eval-skill generate-review` serves the interactive viewer; read `feedback.json` if the user reviews through it.
    - Verdict: `eval-skill grade-result --cli=<claude|codex> review ../../result/<id>/iteration-N --runbook ../../runbooks/<id>.yaml`. The gate verdict (pass / fail / inconclusive) is computed mechanically from `benchmark.json`; the headless reviewer contributes only the diagnosis and improvement suggestions (hypotheses), written to `review.json` + `review.md`.
    - Matrix runbooks: repeat aggregate + review per combo — each targets its nested `../../result/<id>/iteration-N/<slug>` dir directly, never the bare `iteration-N` root, which would mix every combo's models into one aggregate — then merge with `eval-skill matrix-report --workspace-base ../../result/<id>/iteration-N`; the runbook-level verdict is pass only if every executed combo passes.
-   - Report: `eval-skill render-report --workspace-base ../../result/<id>/iteration-N --runbook ../../runbooks/<id>.yaml` writes `<workspace-base>/report.html` — one self-contained page combining the matrix summary (best lift/time/tokens/cost per combo, per-eval × combo lift grid, trigger results) with per-combo detail (runbook prompt + expected_output vs actual outputs, paired runs, per-run expectations, review verdict + suggestions).
+   - Report: the Verdict step above already rendered `report.html` next to `review.json` automatically (`review --no-render` opts out — what `run-runbook` passes, rendering once at the iteration root itself), so a graded iteration ends with a report on every carrier. `eval-skill render-report --workspace-base ../../result/<id>/iteration-N --runbook ../../runbooks/<id>.yaml` re-renders on demand — one self-contained page combining the matrix summary (best lift/time/tokens/cost per combo, per-eval × combo lift grid, trigger results) with per-combo detail (runbook prompt + expected_output vs actual outputs, paired runs, per-run expectations, review verdict + suggestions).
 6. Append the iteration to the workspace's `history.json`, including the concrete `cli`, `model`, and `effort` — a runbook run is a regression-mode entry like any other.
 
 A Claude CLI run and a Codex CLI run of the same runbook are two separate result strata, never pooled or used as each other's regression baseline. Run the runbook once from each host when the skill ships to both platforms.
@@ -248,12 +242,14 @@ Non-negotiable, in every tier:
 
 ## Platform degradation
 
-The primary path on any platform is the headless CLI driver (executor drivers live in the repo's src/eval-skill source tree, wired at src/eval-skill/composition/executors: `claude -p` / `codex exec` — same abstraction, one driver each). Degrade only when a capability is missing:
+The primary path on any platform is the headless CLI driver (`claude -p` / `codex exec` — same abstraction, one driver each; see Bundled files for where they live). Degrade only when a capability is missing.
+
+**This table is capability loss, not the runbook's `executor` field** — orthogonal concerns. `executor: subagent` is a speed choice made while the CLI is available; the subagent column below is the fallback for when it is not. Neither licenses the other.
 
 | Capability | CLI available (Claude Code / Codex) | No CLI, subagents available | No subagents (Claude.ai) | No display/headless |
 |---|---|---|---|---|
 | Tier 0 | subcommand | subcommand | subcommand | subcommand |
-| Tier 1 | run-eval (`--cli=codex` in Codex; `--cli=claude` in Claude Code) | subagent trials | skip measurement; qualitative description review only | run-eval or subagent trials |
+| Tier 1 | run-eval (explicit `--cli=<claude|codex>`) | subagent trials | skip measurement; qualitative description review only | run-eval or subagent trials |
 | Tier 2/3 | paired fresh CLI processes | paired subagents | run test prompts inline yourself, sequentially; skip baseline/benchmark; rely on human review | paired fresh CLI processes |
 | Grading | grade-result (fresh CLI grader per run) | grader subagents | grade inline and disclose the author-as-grader conflict | grade-result |
 | Review | viewer server | viewer server | present outputs in conversation | viewer `--static`; `report.html` |
@@ -267,6 +263,7 @@ Each degradation step weakens isolation — CLI processes can't see the conversa
 - `agents/comparator.md` — blind A/B judge (categorical verdicts, single-ordering-per-invocation)
 - `agents/analyst.md` — post-hoc unblinded improvement analysis
 - `agents/analyzer.md` — benchmark pattern analysis (measurement only)
+- `references/execution-modes.md` — the `cli` / `subagent` carrier contracts and the subagent run-dir rules
 - `references/quality-standards.md` — the normative rulebook with rule IDs and the shipping bar
 - `references/scenario-design.md` — scenario doctrine for all tiers
 - `references/schemas.md` — JSON contracts and the workspace layout
@@ -280,12 +277,12 @@ Each degradation step weakens isolation — CLI processes can't see the conversa
 - `freeze-inputs` — cross-platform input-hash manifest (`write`/`check`; shasum-compatible)
 - `run-iteration` — Tier 2/3 batch orchestrator: one command per iteration, interleaved with-skill/baseline pairing, model×effort matrix expansion
 - `run-behavioral` — hermetic single-run Tier 2/3 executor (sandbox population, copy-back, harness-failure quarantine); what `run-iteration` calls per run, also usable directly to repair or re-run one run
-- `grade-result` — headless CLI grading (`run`: grading.json per run; `--runbook PATH` adds each run's `expected_output_comparison`) and gate verdict + improvement suggestions (`review`: review.json/review.md, gates from a runbook)
+- `grade-result` — headless CLI grading (`run`: grading.json per run, `--workers N` graders in parallel; `--runbook PATH` adds each run's `expected_output_comparison`) and gate verdict + improvement suggestions (`review`: review.json/review.md, gates from a runbook)
 - `check-trace` — deterministic process assertions over a run's `events.jsonl` (`--ran/--not-ran/--order/--max-commands`)
 - `run-loop`, `improve-description`, `generate-report` — description-optimization loop
 - `aggregate-benchmark` — benchmark aggregation
 - `matrix-report` — merges a matrix run's per-combo benchmark.json/review.json files into `<workspace-base>/matrix.md`
-- `render-report` — renders a runbook iteration's benchmark.json, review.json, per-run timing.json/grading.json, and trigger_results.json (plus the runbook) into one self-contained `<workspace-base>/report.html`
+- `render-report` — renders a runbook iteration's benchmark.json, review.json, per-run timing.json/grading.json, and trigger_results.json (plus the runbook) into one self-contained `<workspace-base>/report.html`; `grade-result review` runs it automatically after its verdict (`--no-render` opts out)
 - `generate-review` — human review UI server
 
 Executor drivers (`claude -p`/`codex exec` process wrappers each subcommand calls into) live in the repo's src/eval-skill source tree (wired at src/eval-skill/composition/executors), not inside this skill directory.

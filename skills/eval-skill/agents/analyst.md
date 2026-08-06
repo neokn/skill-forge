@@ -121,21 +121,25 @@ Write a JSON file with this structure:
     "final_verdict": "A",
     "winner_skill": "path/to/winner/skill",
     "loser_skill": "path/to/loser/skill",
-    "judgments": [
-      {"order": "AB", "verdict": "A"},
-      {"order": "BA", "verdict": "A"}
-    ],
     "comparator_reasoning": "Brief summary of why the comparator chose the winner, drawing on both orderings' rationales"
   },
   "winner_strengths": [
-    "Clear step-by-step instructions for handling multi-page documents",
-    "Included validation script that caught formatting errors",
-    "Explicit guidance on fallback behavior when OCR fails"
+    {
+      "claim": "Clear step-by-step instructions for handling multi-page documents",
+      "evidence": [
+        {"source": "runs/eval-3-form-fill/with_skill/run-1/transcript.md", "quote": "Step 4: split by page count, process each page's fields separately"}
+      ],
+      "confidence": "high"
+    }
   ],
   "loser_weaknesses": [
-    "Vague instruction 'process the document appropriately' led to inconsistent behavior",
-    "No script for validation, agent had to improvise and made errors",
-    "No guidance on OCR failure, agent gave up instead of trying alternatives"
+    {
+      "claim": "Vague instruction 'process the document appropriately' led to inconsistent behavior",
+      "evidence": [
+        {"source": "runs/eval-3-form-fill/without_skill/run-2/transcript.md", "quote": "unsure how to proceed, tried filling fields directly then fell back to text overlay"}
+      ],
+      "confidence": "medium"
+    }
   ],
   "instruction_following": {
     "winner": {
@@ -176,15 +180,11 @@ Write a JSON file with this structure:
       "scope": "skill",
       "suggestion": "Replace 'process the document appropriately' with explicit steps: 1) Extract text, 2) Identify sections, 3) Format per template",
       "expected_impact": "Would eliminate ambiguity that caused inconsistent behavior",
+      "evidence": [
+        {"source": "runs/eval-3-form-fill/without_skill/run-2/transcript.md", "quote": "unsure how to proceed, tried filling fields directly then fell back to text overlay"}
+      ],
+      "confidence": "high",
       "validation": "Rerun eval-02 (>=3 reps) with the revised skill in a new iteration; eval-01 and eval-04 (currently passing) are the regression guard"
-    },
-    {
-      "priority": "high",
-      "category": "tools",
-      "scope": "skill",
-      "suggestion": "Add validate_output.py script similar to winner skill's validation approach",
-      "expected_impact": "Would catch formatting errors before final output",
-      "validation": "Rerun eval-02 and eval-03 (>=3 reps each) in a new iteration; compare pass rate against this iteration's baseline via regression mode"
     },
     {
       "priority": "medium",
@@ -192,6 +192,10 @@ Write a JSON file with this structure:
       "scope": "skill",
       "suggestion": "Add fallback instructions: 'If OCR fails, try: 1) different resolution, 2) image preprocessing, 3) manual extraction'",
       "expected_impact": "Would prevent early failure on difficult documents",
+      "evidence": [
+        {"source": "runs/eval-03-ocr/without_skill/run-1/transcript.md", "quote": "OCR failed, unable to proceed"}
+      ],
+      "confidence": "medium",
       "validation": "Rerun eval-03 (>=3 reps) in a new iteration; eval-01 is the regression guard"
     }
   ],
