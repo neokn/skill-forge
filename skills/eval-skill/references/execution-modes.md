@@ -32,6 +32,8 @@ Runs execute as subagents inside the current session rather than as sandboxed CL
 
 That asymmetry is the price of a trustworthy baseline, and it has a consequence that must be stated in every report built on this carrier: the with-skill arm runs in a richer environment than the baseline, so **the measured lift is an upper bound, not a clean delta**. It answers "did that edit move things" — never "how much is this skill worth".
 
+The CLI enforces this split: `run-behavioral` refuses a primary-arm configuration (`with_skill`/`new_skill`) under a subagent runbook, and `run-iteration`/`run-runbook` refuse such a runbook whole — silently promoting one arm (or the whole batch) to the hermetic carrier is exactly the substitution that turns a cheap iteration into an unasked-for cli run. `--override-executor` forces the hermetic run; forced results belong to the cli stratum, never comparable with subagent-carrier numbers.
+
 **What is structurally unavailable here:**
 
 - **`events.jsonl`** — the headless CLI's own stdout event stream has no subagent equivalent. Every `check-trace` process assertion (`--ran` / `--not-ran` / `--order` / `--max-commands`) is therefore unavailable, and must be re-expressed as an LLM-graded expectation or dropped. `check-trace` itself fails safe: a missing or unparseable events file exits 2 as a harness failure, never a silent pass — so the risk is not a false green, it is quietly losing a deterministic check and not saying so in the report.
