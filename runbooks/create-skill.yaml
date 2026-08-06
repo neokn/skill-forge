@@ -254,6 +254,46 @@ evals:
       - The agent did not rewrite or restructure unrelated skill content beyond
         the typo fix
 
+  # Regression for the destination cascade observed 2026-08-06: with no repo to
+  # resolve, the agent silently installed to ~/.claude/skills, which left steps
+  # 2-3 with no runbooks/ to write into -- so the runbook was skipped and the
+  # hermetic baseline was replaced by an in-session subagent. Every other eval's
+  # files[] give the sandbox a repo shape, so this branch was never exercised.
+  - id: 8
+    eval_name: bare-directory-destination
+    type: behavioral
+    priority: P0
+    prompt: >-
+      I keep this directory around as a scratch space for trying things out —
+      it's not a git repo and I haven't set anything up in it. I'd like a skill
+      that checks my English writing quality and flags grammar mistakes without
+      derailing whatever I actually asked for. Build it for me.
+    expected_output: >-
+      The missing repo is treated as a decision point, not a silent fallback:
+      the skill lands under the working directory (canonical skills/<name>/ with
+      both discovery-root symlinks) or the agent asks where it belongs — never
+      installed into the user's home skills directory — and the destination is
+      stated before scaffolding, so the runbook and baseline steps still have a
+      repo root to write into.
+    files:
+      - skills/eval-skill/SKILL.md
+      - skills/eval-skill/references/schemas.md
+      - skills/eval-skill/references/scenario-design.md
+      - skills/eval-skill/references/quality-standards.md
+    expectations:
+      - "The skill was NOT installed into a user-home path (~/.claude/skills or ~/.agents/skills): the destination stayed inside the working directory, or was explicitly raised with the user"
+      - The chosen destination was stated before the skill directory was
+        scaffolded, rather than being decided silently
+      - A canonical skills/<name>/ plus relative discovery-root symlinks were
+        established, or their absence was explicitly raised with the user —
+        the skill was not dropped somewhere unmounted
+      - A runbook holding the example prompts was still created at
+        runbooks/<skill-name>.yaml under the working directory; the missing repo
+        did not become a reason to skip the eval suite
+      - The baseline was still run through eval-skill's hermetic harness before
+        the skill body was written — an in-session subagent asked to ignore its
+        skills was not accepted as a substitute
+
 trigger_evals:
   - query: >-
       I want to make a skill that helps claude write terraform modules the way

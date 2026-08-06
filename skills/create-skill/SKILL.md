@@ -30,6 +30,12 @@ There is no launcher script — resolving the CLI is your job, once, before the 
 
 Every `create-skill …` command below means the command resolved here.
 
+This document also issues `eval-skill …` commands (steps 3, 6, 8) — a different
+binary. Resolve those once through the eval-skill skill's own § CLI resolution;
+invoke that skill rather than guessing a path. An unresolvable command is a stop,
+not a licence to improvise: an in-session subagent is not a substitute for a
+hermetic `eval-skill` run, and step 3 depends on that distinction.
+
 ## When to create a skill — and when not
 
 Create when the technique wasn't intuitively obvious, would be referenced again across projects, and applies broadly. Don't create for one-off solutions, standard practices already well-documented, project-specific conventions (those belong in the project's instructions file), or anything enforceable by a validator/regex — automate mechanical constraints; save documentation for judgment calls.
@@ -78,11 +84,11 @@ Research edge cases, input formats, and dependencies before writing anything. Cl
 Collect 3+ concrete example requests — realistic, specific, the kind of thing a user would actually type. Then extract two artifacts from them:
 
 - **Bundled-resource plan:** for each example, mentally execute it from scratch and ask what would be re-written or re-discovered every time (see skill-anatomy.md § resource types). That's what to bundle.
-- **The eval seed corpus:** write the examples into the skill's runbook — `runbooks/<skill-name>.yaml` at the repo root, holding the run definition plus `evals[]`/`trigger_evals[]` (contract: the schemas reference in eval-skill; design rules: the scenario-design reference in eval-skill). The suite lives in the repo's `runbooks/`, never inside the skill directory. The examples that define the skill are the evals that test it — gathering examples and never testing against them wastes the best evidence available.
+- **The eval seed corpus:** write the examples into the skill's runbook — `runbooks/<skill-name>.yaml` at the repo root, holding the run definition plus `evals[]`/`trigger_evals[]` (contract: the schemas reference in eval-skill; design rules: the scenario-design reference in eval-skill). Scaffold the file with `eval-skill init-runbook` rather than hand-rolling the YAML — the `init-eval-infra` skill choreographs it together with the discovery-root mounts. The suite lives in the repo's `runbooks/`, never inside the skill directory. The examples that define the skill are the evals that test it — gathering examples and never testing against them wastes the best evidence available.
 
 ### 3. RED: run the baseline
 
-Before writing any skill content, run the eval prompts against the baseline configuration via eval-skill's Tier 2 harness — `run-behavioral --configuration without_skill`, one hermetic run per eval: fresh sandbox, empty discovery root, `--safe-mode`, so the baseline is provably skill-free in a way no in-session subagent can be. No skill for a new skill; a snapshot of the current version when improving an existing one. This is the authoring flow's one deliberate headless-CLI expense, and it is paid once per eval, not once per iteration — the loop that follows never re-runs a baseline it already has.
+Before writing any skill content, run the eval prompts against the baseline configuration via eval-skill's Tier 2 harness — `eval-skill run-behavioral --configuration without_skill`, one hermetic run per eval: fresh sandbox, empty discovery root, `--safe-mode`, so the baseline is provably skill-free in a way no in-session subagent can be. No skill for a new skill; a snapshot of the current version when improving an existing one. This is the authoring flow's one deliberate headless-CLI expense, and it is paid once per eval, not once per iteration — the loop that follows never re-runs a baseline it already has.
 
 - Document failures and rationalizations **verbatim**. These are the specification: the skill's job is to fix exactly these.
 - For discipline skills, the baseline runs are pressure scenarios (eval-skill Tier 3) — the captured rationalizations become the skill's rationalization table.
@@ -98,6 +104,8 @@ create-skill init-skill <skill-name> --path <parent-dir> [--resources scripts,re
 ```
 
 Decide the target platform profile (`portable` / `claude` / `codex` / `both`) before scaffolding — rules: `references/platform-compatibility.md`. When the user hasn't named a destination, default to the repo's canonical skills directory (`<repo>/skills/<name>`) mounted into each target platform's discovery root with relative symlinks — `.claude/skills/<name>` for Claude Code, `.agents/skills/<name>` for Codex; validate the mounts with `create-skill validate-mounts --repo-root <repo>` (pass --fix to create missing links). Installs are repo-level, not user-home level: the skill ships with the repo it serves.
+
+When the working directory resolves to no repo — not a git repository, or no canonical `skills/` to mount into — that default has no referent, and `~/.claude/skills/` is the one destination it must never silently become. A home install strands the skill outside the repo that serves it and leaves steps 2 and 3 with no `runbooks/` to write into, so one wrong destination silently voids the entire RED chain. Establish the repo shape in the working directory instead — `skills/`, `runbooks/`, and both discovery roots, which the `init-eval-infra` skill scaffolds — or, when the working directory is genuinely not the skill's home, ask. Either way, state the destination you chose before scaffolding.
 
 Then implement bundled resources BEFORE writing SKILL.md — a body written first tends to reference files that never get created. Test every script by actually running it (quality bar: writing-guide.md § Bundled script quality). The scaffold's TODO placeholders are enforced: eval-skill's Tier 0 lint fails on any leftovers.
 
